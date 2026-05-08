@@ -1,0 +1,751 @@
+// ============================================================
+// Business Plan OS — Prisma Schema
+// Prisma 7 + @prisma/adapter-pg (driver adapter pattern)
+// Generated client output: src/generated/prisma
+// All tables live in the "pmt" PostgreSQL schema.
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["pmt"]
+}
+
+// ============================================================
+// ENUMS
+// ============================================================
+
+enum UserRole {
+  SUPERADMIN
+  ADMIN
+  ASSET_MANAGER
+  UNDERWRITER
+  PROPERTY_MANAGER
+  READ_ONLY
+  DASHBOARD
+  TRACKER
+
+  @@map("user_role")
+  @@schema("pmt")
+}
+
+enum UserStatus {
+  ACTIVE
+  INVITED
+  DISABLED
+
+  @@map("user_status")
+  @@schema("pmt")
+}
+
+enum PropertyType {
+  EXISTING
+  NEW_ACQUISITION
+
+  @@map("property_type")
+  @@schema("pmt")
+}
+
+enum DealPhase {
+  SCREENING
+  UNDERWRITING
+  DILIGENCE
+  ONBOARDING
+  CLOSED
+  DEAD
+
+  @@map("deal_phase")
+  @@schema("pmt")
+}
+
+enum DealOutcome {
+  PASS
+  FAIL
+  REVIEW
+  IN_PROGRESS
+
+  @@map("deal_outcome")
+  @@schema("pmt")
+}
+
+enum PlanLockState {
+  DRAFT
+  PENDING
+  LOCKED
+  AMENDED
+
+  @@map("plan_lock_state")
+  @@schema("pmt")
+}
+
+enum AlertSeverity {
+  RED
+  AMBER
+  GREEN
+
+  @@map("alert_severity")
+  @@schema("pmt")
+}
+
+enum AlertCategory {
+  NOI_MISS
+  OCCUPANCY_LOW
+  EXPENSE_OVER
+  CAPEX_OVER
+  RENT_BELOW
+  COLLECTIONS_LOW
+  CF_NEGATIVE
+  GENERAL
+
+  @@map("alert_category")
+  @@schema("pmt")
+}
+
+// ============================================================
+// MODELS
+// ============================================================
+
+// ------------------------------------------------------------------
+// Profile — mirrors Supabase auth.users; id = auth user UUID
+// ------------------------------------------------------------------
+model Profile {
+  id                 String     @id
+  email              String     @unique
+  firstName          String     @map("first_name")
+  lastName           String     @map("last_name")
+  role               UserRole
+  status             UserStatus @default(ACTIVE)
+  phone              String?
+  /// JSON array of property IDs the user can access, or the string "all"
+  propertyAccess     Json?      @map("property_access")
+  mustChangePassword Boolean    @default(true) @map("must_change_password")
+  lastLoginAt        DateTime?  @map("last_login_at")
+  createdAt          DateTime   @default(now()) @map("created_at")
+  updatedAt          DateTime   @updatedAt @map("updated_at")
+
+  // Relations — profile as the actor
+  planLocks          PlanLock[]          @relation("PlanLockLockedBy")
+  planLockApprovals  PlanLockApproval[]  @relation("PlanLockApprovalApprovedBy")
+  amendments         Amendment[]         @relation("AmendmentRequestedBy")
+  amendmentApprovals Amendment[]         @relation("AmendmentApprovedBy")
+  capExPhotos        CapExPhoto[]        @relation("CapExPhotoUploadedBy")
+  capExSignoffs      CapExSignoff[]      @relation("CapExSignoffSignedBy")
+  alerts             Alert[]             @relation("AlertProfile")
+
+  @@index([role])
+  @@index([status])
+  @@map("profiles")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// PropertyGroup — logical grouping of properties (e.g. portfolio)
+// ------------------------------------------------------------------
+model PropertyGroup {
+  id          Int        @id @default(autoincrement())
+  name        String     @unique
+  description String?
+  createdAt   DateTime   @default(now()) @map("created_at")
+  updatedAt   DateTime   @updatedAt @map("updated_at")
+
+  properties  Property[]
+
+  @@map("property_groups")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// Property — the core asset entity
+// ------------------------------------------------------------------
+model Property {
+  id              Int           @id @default(autoincrement())
+  /// External Buildium / integration ID
+  supabaseId      String        @unique @map("supabase_id")
+  name            String
+  address         String
+  city            String
+  state           String
+  zip             String
+  type            PropertyType
+  unitCount       Int           @map("unit_count")
+  yearBuilt       Int?          @map("year_built")
+  sqft            Int?
+  propertyGroupId Int?          @map("property_group_id")
+  isActive        Boolean       @default(true) @map("is_active")
+  createdAt       DateTime      @default(now()) @map("created_at")
+  updatedAt       DateTime      @updatedAt @map("updated_at")
+
+  // FK
+  propertyGroup       PropertyGroup?      @relation(fields: [propertyGroupId], references: [id])
+
+  // One-to-many
+  deals               Deal[]
+  budgets             Budget[]
+  actuals             Actual[]
+  occupancySnapshots  OccupancySnapshot[]
+  financialSnapshots  FinancialSnapshot[]
+  noiHistory          NoiHistory[]
+  alerts              Alert[]
+  rentalUnits         RentalUnit[]
+
+  // One-to-one (optional)
+  onboarding          Onboarding?
+  planLock            PlanLock?
+  capExProject        CapExProject?
+
+  @@index([propertyGroupId])
+  @@index([type])
+  @@index([isActive])
+  @@map("properties")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// FinancialSnapshot — Buildium / GL import per account per month
+// ------------------------------------------------------------------
+model FinancialSnapshot {
+  id          Int      @id @default(autoincrement())
+  propertyId  Int      @map("property_id")
+  /// First day of the month (UTC midnight)
+  month       DateTime
+  accountCode String   @map("account_code")
+  accountName String   @map("account_name")
+  /// "income" | "expense" | "non_operating"
+  category    String
+  amount      Decimal  @db.Decimal(14, 2)
+  perUnit     Decimal? @map("per_unit") @db.Decimal(14, 4)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  property Property @relation(fields: [propertyId], references: [id])
+
+  @@unique([propertyId, month, accountCode])
+  @@index([propertyId, month])
+  @@index([propertyId, category])
+  @@map("financial_snapshots")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// RentalUnit — individual units within a property
+// ------------------------------------------------------------------
+model RentalUnit {
+  id         Int      @id @default(autoincrement())
+  propertyId Int      @map("property_id")
+  unitNumber String   @map("unit_number")
+  /// e.g. "1BR", "2BR", "Studio"
+  unitType   String?  @map("unit_type")
+  sqft       Int?
+  marketRent Decimal? @map("market_rent") @db.Decimal(10, 2)
+  isOccupied Boolean  @default(false) @map("is_occupied")
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  property Property @relation(fields: [propertyId], references: [id])
+  leases   Lease[]
+
+  @@unique([propertyId, unitNumber])
+  @@index([propertyId])
+  @@index([isOccupied])
+  @@map("rental_units")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// Lease — tenant lease attached to a unit
+// ------------------------------------------------------------------
+model Lease {
+  id           Int      @id @default(autoincrement())
+  rentalUnitId Int      @map("rental_unit_id")
+  tenantName   String?  @map("tenant_name")
+  leaseStart   DateTime @map("lease_start")
+  leaseEnd     DateTime @map("lease_end")
+  monthlyRent  Decimal  @map("monthly_rent") @db.Decimal(10, 2)
+  balance      Decimal  @default(0) @db.Decimal(10, 2)
+  isActive     Boolean  @default(true) @map("is_active")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  rentalUnit RentalUnit @relation(fields: [rentalUnitId], references: [id])
+
+  @@index([rentalUnitId])
+  @@index([isActive])
+  @@index([leaseEnd])
+  @@map("leases")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// OccupancySnapshot — monthly occupancy roll-up per property
+// ------------------------------------------------------------------
+model OccupancySnapshot {
+  id             Int      @id @default(autoincrement())
+  propertyId     Int      @map("property_id")
+  month          DateTime
+  totalUnits     Int      @map("total_units")
+  occupiedUnits  Int      @map("occupied_units")
+  occupancyRate  Decimal  @map("occupancy_rate") @db.Decimal(6, 4)
+  avgRent        Decimal? @map("avg_rent") @db.Decimal(10, 2)
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  property Property @relation(fields: [propertyId], references: [id])
+
+  @@unique([propertyId, month])
+  @@index([propertyId, month])
+  @@map("occupancy_snapshots")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// Budget — annual budget per property stored as JSON line items
+// ------------------------------------------------------------------
+model Budget {
+  id            Int      @id @default(autoincrement())
+  propertyId    Int      @map("property_id")
+  year          Int
+  /// Full budget line items: { income: [...], expenses: [...] }
+  lines         Json
+  totalIncome   Decimal? @map("total_income") @db.Decimal(14, 2)
+  totalExpense  Decimal? @map("total_expense") @db.Decimal(14, 2)
+  noi           Decimal? @db.Decimal(14, 2)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  property Property @relation(fields: [propertyId], references: [id])
+
+  @@unique([propertyId, year])
+  @@index([propertyId])
+  @@map("budgets")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// Actual — monthly actuals per property stored as JSON
+// ------------------------------------------------------------------
+model Actual {
+  id         Int      @id @default(autoincrement())
+  propertyId Int      @map("property_id")
+  year       Int
+  /// 1-12
+  month      Int
+  /// Actuals keyed by account code: { "5010": 12500, ... }
+  values     Json
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  property Property @relation(fields: [propertyId], references: [id])
+
+  @@unique([propertyId, year, month])
+  @@index([propertyId, year])
+  @@map("actuals")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// NoiHistory — historical NOI time series per property
+// ------------------------------------------------------------------
+model NoiHistory {
+  id         Int      @id @default(autoincrement())
+  propertyId Int      @map("property_id")
+  year       Int
+  month      Int
+  noi        Decimal  @db.Decimal(14, 2)
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  property Property @relation(fields: [propertyId], references: [id])
+
+  @@unique([propertyId, year, month])
+  @@index([propertyId, year])
+  @@map("noi_history")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// Alert — system-generated alerts tied to a property (and optionally a user)
+// ------------------------------------------------------------------
+model Alert {
+  id          Int           @id @default(autoincrement())
+  propertyId  Int           @map("property_id")
+  profileId   String?       @map("profile_id")
+  category    AlertCategory
+  severity    AlertSeverity
+  title       String
+  message     String
+  metric      String?
+  actual      Decimal?      @db.Decimal(14, 4)
+  threshold   Decimal?      @db.Decimal(14, 4)
+  isDismissed Boolean       @default(false) @map("is_dismissed")
+  isResolved  Boolean       @default(false) @map("is_resolved")
+  dismissedAt DateTime?     @map("dismissed_at")
+  resolvedAt  DateTime?     @map("resolved_at")
+  createdAt   DateTime      @default(now()) @map("created_at")
+
+  property Property  @relation(fields: [propertyId], references: [id])
+  profile  Profile?  @relation("AlertProfile", fields: [profileId], references: [id])
+
+  @@index([propertyId, isResolved])
+  @@index([propertyId, severity])
+  @@index([category])
+  @@index([profileId])
+  @@map("alerts")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// AlertThreshold — singleton row (id=1) for global alert thresholds
+// ------------------------------------------------------------------
+model AlertThreshold {
+  /// Always 1 — singleton pattern
+  id                 Int      @id @default(1)
+  noiMissPct         Decimal  @default(10) @map("noi_miss_pct") @db.Decimal(6, 2)
+  occupancyMin       Decimal  @default(90) @map("occupancy_min") @db.Decimal(6, 2)
+  expensePacePct     Decimal  @default(15) @map("expense_pace_pct") @db.Decimal(6, 2)
+  capexHitPct        Decimal  @default(20) @map("capex_hit_pct") @db.Decimal(6, 2)
+  unitRentBelowPct   Decimal  @default(10) @map("unit_rent_below_pct") @db.Decimal(6, 2)
+  collectionsMin     Decimal  @default(95) @map("collections_min") @db.Decimal(6, 2)
+  cfNegativeMonths   Int      @default(2) @map("cf_negative_months")
+  updatedAt          DateTime @updatedAt @map("updated_at")
+
+  @@map("alert_thresholds")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// Deal — acquisition pipeline entry; optionally tied to a property
+// ------------------------------------------------------------------
+model Deal {
+  id           Int       @id @default(autoincrement())
+  propertyId   Int       @map("property_id")
+  name         String
+  phase        DealPhase @default(SCREENING)
+  address      String?
+  city         String?
+  state        String?
+  unitCount    Int?      @map("unit_count")
+  askingPrice  Decimal?  @map("asking_price") @db.Decimal(14, 2)
+  notes        String?
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  property    Property         @relation(fields: [propertyId], references: [id])
+  screening   DealScreening?
+  underwriting DealUnderwriting?
+  diligence   DealDiligence?
+
+  @@index([propertyId])
+  @@index([phase])
+  @@map("deals")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// DealScreening — screening criteria + pass/fail/review outcome
+// ------------------------------------------------------------------
+model DealScreening {
+  id       Int         @id @default(autoincrement())
+  dealId   Int         @unique @map("deal_id")
+  /// [{ key, label, value, pass }]
+  criteria Json
+  outcome  DealOutcome @default(IN_PROGRESS)
+  notes    String?
+  scoredAt DateTime?   @map("scored_at")
+  createdAt DateTime   @default(now()) @map("created_at")
+  updatedAt DateTime   @updatedAt @map("updated_at")
+
+  deal Deal @relation(fields: [dealId], references: [id])
+
+  @@index([outcome])
+  @@map("deal_screenings")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// DealUnderwriting — assumptions, returns, proforma, loan scenarios
+// ------------------------------------------------------------------
+model DealUnderwriting {
+  id            Int         @id @default(autoincrement())
+  dealId        Int         @unique @map("deal_id")
+  /// UW inputs: { purchasePrice, units, grossRent, vacancy, expenses, ... }
+  assumptions   Json
+  /// Calculated returns: { capRate, cocReturn, irr, equityMultiple, ... }
+  returns       Json?
+  /// 5-year proforma as array of year objects
+  proforma      Json?
+  loanScenarios Json?       @map("loan_scenarios")
+  outcome       DealOutcome @default(IN_PROGRESS)
+  notes         String?
+  createdAt     DateTime    @default(now()) @map("created_at")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  deal Deal @relation(fields: [dealId], references: [id])
+
+  @@index([outcome])
+  @@map("deal_underwritings")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// DealDiligence — checklist, risk flags, completion tracking
+// ------------------------------------------------------------------
+model DealDiligence {
+  id           Int         @id @default(autoincrement())
+  dealId       Int         @unique @map("deal_id")
+  /// [{ category, items: [{ label, isComplete, notes }] }]
+  checklist    Json
+  /// [{ flag, severity, notes }]
+  riskFlags    Json?       @map("risk_flags")
+  outcome      DealOutcome @default(IN_PROGRESS)
+  notes        String?
+  completedPct Decimal     @default(0) @map("completed_pct") @db.Decimal(6, 4)
+  createdAt    DateTime    @default(now()) @map("created_at")
+  updatedAt    DateTime    @updatedAt @map("updated_at")
+
+  deal Deal @relation(fields: [dealId], references: [id])
+
+  @@index([outcome])
+  @@map("deal_diligences")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// Onboarding — property onboarding checklist (one per property)
+// ------------------------------------------------------------------
+model Onboarding {
+  id           Int       @id @default(autoincrement())
+  propertyId   Int       @unique @map("property_id")
+  /// [{ category, items: [{ label, isComplete, notes }] }]
+  checklist    Json
+  completedPct Decimal   @default(0) @map("completed_pct") @db.Decimal(6, 4)
+  goLiveDate   DateTime? @map("go_live_date")
+  isComplete   Boolean   @default(false) @map("is_complete")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  property Property @relation(fields: [propertyId], references: [id])
+
+  @@index([isComplete])
+  @@map("onboardings")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// PlanLock — annual business plan lock per property
+// ------------------------------------------------------------------
+model PlanLock {
+  id         Int           @id @default(autoincrement())
+  propertyId Int           @unique @map("property_id")
+  state      PlanLockState @default(DRAFT)
+  lockedAt   DateTime?     @map("locked_at")
+  lockedBy   String?       @map("locked_by")
+  createdAt  DateTime      @default(now()) @map("created_at")
+  updatedAt  DateTime      @updatedAt @map("updated_at")
+
+  property  Property           @relation(fields: [propertyId], references: [id])
+  lockedByProfile Profile?     @relation("PlanLockLockedBy", fields: [lockedBy], references: [id])
+
+  gates     PlanLockGate[]
+  approvals PlanLockApproval[]
+  budgets   PlanLockBudget[]
+  amendments Amendment[]
+
+  @@index([state])
+  @@map("plan_locks")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// PlanLockGate — readiness gates that must be cleared before locking
+// ------------------------------------------------------------------
+model PlanLockGate {
+  id          Int       @id @default(autoincrement())
+  planLockId  Int       @map("plan_lock_id")
+  name        String
+  description String?
+  isComplete  Boolean   @default(false) @map("is_complete")
+  completedAt DateTime? @map("completed_at")
+  order       Int
+
+  planLock PlanLock @relation(fields: [planLockId], references: [id])
+
+  @@index([planLockId])
+  @@index([planLockId, order])
+  @@map("plan_lock_gates")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// PlanLockApproval — department-level approval records
+// ------------------------------------------------------------------
+model PlanLockApproval {
+  id          Int       @id @default(autoincrement())
+  planLockId  Int       @map("plan_lock_id")
+  department  String
+  approvedBy  String?   @map("approved_by")
+  isApproved  Boolean   @default(false) @map("is_approved")
+  approvedAt  DateTime? @map("approved_at")
+  notes       String?
+
+  planLock          PlanLock @relation(fields: [planLockId], references: [id])
+  approvedByProfile Profile? @relation("PlanLockApprovalApprovedBy", fields: [approvedBy], references: [id])
+
+  @@index([planLockId])
+  @@index([isApproved])
+  @@map("plan_lock_approvals")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// PlanLockBudget — snapshot of the locked budget associated with a plan lock
+// ------------------------------------------------------------------
+model PlanLockBudget {
+  id           Int      @id @default(autoincrement())
+  planLockId   Int      @map("plan_lock_id")
+  year         Int
+  lines        Json
+  totalIncome  Decimal? @map("total_income") @db.Decimal(14, 2)
+  totalExpense Decimal? @map("total_expense") @db.Decimal(14, 2)
+  noi          Decimal? @db.Decimal(14, 2)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  planLock PlanLock @relation(fields: [planLockId], references: [id])
+
+  @@index([planLockId])
+  @@map("plan_lock_budgets")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// Amendment — request to amend a locked plan
+// ------------------------------------------------------------------
+model Amendment {
+  id          Int       @id @default(autoincrement())
+  planLockId  Int       @map("plan_lock_id")
+  requestedBy String    @map("requested_by")
+  reason      String
+  /// JSON diff of proposed changes
+  changes     Json
+  isApproved  Boolean?  @map("is_approved")
+  approvedBy  String?   @map("approved_by")
+  approvedAt  DateTime? @map("approved_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  planLock           PlanLock @relation(fields: [planLockId], references: [id])
+  requestedByProfile Profile  @relation("AmendmentRequestedBy", fields: [requestedBy], references: [id])
+  approvedByProfile  Profile? @relation("AmendmentApprovedBy", fields: [approvedBy], references: [id])
+
+  @@index([planLockId])
+  @@index([isApproved])
+  @@map("amendments")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// CapExProject — capital expenditure project for a property (one per property)
+// ------------------------------------------------------------------
+model CapExProject {
+  id          Int      @id @default(autoincrement())
+  propertyId  Int      @unique @map("property_id")
+  totalBudget Decimal  @default(0) @map("total_budget") @db.Decimal(14, 2)
+  totalSpent  Decimal  @default(0) @map("total_spent") @db.Decimal(14, 2)
+  notes       String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  property      Property            @relation(fields: [propertyId], references: [id])
+  unitTurns     CapExUnitTurn[]
+  exteriorItems CapExExteriorItem[]
+  photos        CapExPhoto[]
+  signoffs      CapExSignoff[]
+
+  @@map("capex_projects")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// CapExUnitTurn — individual unit renovation within a CapEx project
+// ------------------------------------------------------------------
+model CapExUnitTurn {
+  id              Int       @id @default(autoincrement())
+  capExProjectId  Int       @map("capex_project_id")
+  unitNumber      String    @map("unit_number")
+  scope           String?
+  budgetAmount    Decimal   @map("budget_amount") @db.Decimal(10, 2)
+  actualAmount    Decimal   @default(0) @map("actual_amount") @db.Decimal(10, 2)
+  /// "planned" | "in_progress" | "complete"
+  status          String    @default("planned")
+  startDate       DateTime? @map("start_date")
+  completedDate   DateTime? @map("completed_date")
+  notes           String?
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  capExProject CapExProject @relation(fields: [capExProjectId], references: [id])
+
+  @@index([capExProjectId])
+  @@index([status])
+  @@map("capex_unit_turns")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// CapExExteriorItem — exterior / common-area line item within a CapEx project
+// ------------------------------------------------------------------
+model CapExExteriorItem {
+  id             Int      @id @default(autoincrement())
+  capExProjectId Int      @map("capex_project_id")
+  category       String
+  description    String
+  budgetAmount   Decimal  @map("budget_amount") @db.Decimal(10, 2)
+  actualAmount   Decimal  @default(0) @map("actual_amount") @db.Decimal(10, 2)
+  /// "planned" | "in_progress" | "complete"
+  status         String   @default("planned")
+  vendor         String?
+  notes          String?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  capExProject CapExProject @relation(fields: [capExProjectId], references: [id])
+
+  @@index([capExProjectId])
+  @@index([status])
+  @@map("capex_exterior_items")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// CapExPhoto — photos uploaded for a CapEx project
+// ------------------------------------------------------------------
+model CapExPhoto {
+  id             Int      @id @default(autoincrement())
+  capExProjectId Int      @map("capex_project_id")
+  url            String
+  caption        String?
+  uploadedBy     String?  @map("uploaded_by")
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  capExProject     CapExProject @relation(fields: [capExProjectId], references: [id])
+  uploadedByProfile Profile?    @relation("CapExPhotoUploadedBy", fields: [uploadedBy], references: [id])
+
+  @@index([capExProjectId])
+  @@map("capex_photos")
+  @@schema("pmt")
+}
+
+// ------------------------------------------------------------------
+// CapExSignoff — sign-off record for a CapEx project by department
+// ------------------------------------------------------------------
+model CapExSignoff {
+  id             Int      @id @default(autoincrement())
+  capExProjectId Int      @map("capex_project_id")
+  signedBy       String   @map("signed_by")
+  department     String
+  notes          String?
+  signedAt       DateTime @default(now()) @map("signed_at")
+
+  capExProject    CapExProject @relation(fields: [capExProjectId], references: [id])
+  signedByProfile Profile      @relation("CapExSignoffSignedBy", fields: [signedBy], references: [id])
+
+  @@index([capExProjectId])
+  @@map("capex_signoffs")
+  @@schema("pmt")
+}

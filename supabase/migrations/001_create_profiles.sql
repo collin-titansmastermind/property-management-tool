@@ -1,10 +1,14 @@
 -- ============================================================
 -- BPOS User Profiles Table
 -- Run this in Supabase SQL Editor (Dashboard > SQL Editor)
+-- All application tables live in the "pmt" schema.
 -- ============================================================
 
+-- 0. Create the pmt schema if it doesn't exist
+CREATE SCHEMA IF NOT EXISTS pmt;
+
 -- 1. Create the profiles table
-CREATE TABLE IF NOT EXISTS public.profiles (
+CREATE TABLE IF NOT EXISTS pmt.profiles (
   id          UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   email       TEXT NOT NULL,
   name        TEXT NOT NULL,
@@ -25,21 +29,21 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 );
 
 -- 2. Enable RLS
-ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE pmt.profiles ENABLE ROW LEVEL SECURITY;
 
 -- 3. RLS Policies
 
 -- Everyone can read their own profile
 CREATE POLICY "Users can read own profile"
-  ON public.profiles FOR SELECT
+  ON pmt.profiles FOR SELECT
   USING (auth.uid() = id);
 
 -- Admins and superadmins can read all profiles
 CREATE POLICY "Admins can read all profiles"
-  ON public.profiles FOR SELECT
+  ON pmt.profiles FOR SELECT
   USING (
     EXISTS (
-      SELECT 1 FROM public.profiles p
+      SELECT 1 FROM pmt.profiles p
       WHERE p.id = auth.uid()
       AND p.role IN ('superadmin', 'admin')
     )
@@ -47,10 +51,10 @@ CREATE POLICY "Admins can read all profiles"
 
 -- Admins can update profiles (except superadmin profiles, unless they are superadmin)
 CREATE POLICY "Admins can update profiles"
-  ON public.profiles FOR UPDATE
+  ON pmt.profiles FOR UPDATE
   USING (
     EXISTS (
-      SELECT 1 FROM public.profiles p
+      SELECT 1 FROM pmt.profiles p
       WHERE p.id = auth.uid()
       AND p.role IN ('superadmin', 'admin')
     )
@@ -58,17 +62,17 @@ CREATE POLICY "Admins can update profiles"
 
 -- Users can update their own profile (limited fields handled at app level)
 CREATE POLICY "Users can update own profile"
-  ON public.profiles FOR UPDATE
+  ON pmt.profiles FOR UPDATE
   USING (auth.uid() = id);
 
 -- Service role handles INSERT (via edge function)
 -- Anon/authenticated users cannot insert directly
 CREATE POLICY "Service role inserts profiles"
-  ON public.profiles FOR INSERT
+  ON pmt.profiles FOR INSERT
   WITH CHECK (false);  -- Only service_role bypasses RLS
 
 -- 4. Auto-update updated_at
-CREATE OR REPLACE FUNCTION public.handle_updated_at()
+CREATE OR REPLACE FUNCTION pmt.handle_updated_at()
 RETURNS TRIGGER AS $$
 BEGIN
   NEW.updated_at = now();
@@ -77,9 +81,9 @@ END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER on_profiles_updated
-  BEFORE UPDATE ON public.profiles
-  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+  BEFORE UPDATE ON pmt.profiles
+  FOR EACH ROW EXECUTE FUNCTION pmt.handle_updated_at();
 
 -- 5. Index for quick lookups
-CREATE INDEX IF NOT EXISTS idx_profiles_role ON public.profiles(role);
-CREATE INDEX IF NOT EXISTS idx_profiles_email ON public.profiles(email);
+CREATE INDEX IF NOT EXISTS idx_profiles_role ON pmt.profiles(role);
+CREATE INDEX IF NOT EXISTS idx_profiles_email ON pmt.profiles(email);
