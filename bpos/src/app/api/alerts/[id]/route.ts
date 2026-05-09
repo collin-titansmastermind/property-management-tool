@@ -2,8 +2,6 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -45,7 +43,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const alert = await anyDb.alert.update({
+    const alert = await db.alert.update({
       where: { id: alertId },
       data,
       include: { property: { select: { id: true, name: true } } },

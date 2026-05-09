@@ -2,19 +2,26 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
 import { createAdminClient } from '@/lib/supabase/admin';
+import { parsePagination, buildPaginationMeta } from '@/lib/pagination';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     await requirePermission('users', 'edit');
 
-    const users = await anyDb.profile.findMany({
-      orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
-    });
+    const { searchParams } = request.nextUrl;
+    const { page, limit, skip, take } = parsePagination(searchParams);
 
-    return Response.json({ data: users, error: null });
+    const [items, total] = await Promise.all([
+      db.profile.findMany({
+        orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
+        skip,
+        take,
+      }),
+      db.profile.count(),
+    ]);
+
+    return Response.json({ data: items, pagination: buildPaginationMeta(total, page, limit), error: null });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error('[GET /api/users]', err);
@@ -71,7 +78,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Create profile record linked to the Supabase auth user
-    const profile = await anyDb.profile.create({
+    const profile = await db.profile.create({
       data: {
         id: authData.user.id,
         email,

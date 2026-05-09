@@ -2,8 +2,6 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -34,7 +32,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     // Allow explicit override to DEAD
     const targetPhase: string | undefined = body?.phase;
 
-    const deal = await anyDb.deal.findUnique({
+    const deal = await db.deal.findUnique({
       where: { id: dealId },
       select: { id: true, phase: true },
     });
@@ -74,7 +72,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       }
     }
 
-    const updated = await anyDb.deal.update({
+    const updated = await db.deal.update({
       where: { id: dealId },
       data: { phase: newPhase },
       include: {

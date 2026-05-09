@@ -1,15 +1,16 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requireAuth, requirePermission } from '@/lib/auth/guards';
+import { getPropertyFilter } from '@/lib/auth/property-access';
+import { parsePagination, buildPaginationMeta } from '@/lib/pagination';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 export async function GET(request: NextRequest) {
   try {
-    await requireAuth();
+    const { profile } = await requireAuth();
 
     const { searchParams } = request.nextUrl;
+    const { page, limit, skip, take } = parsePagination(searchParams);
     const groupId = searchParams.get('groupId');
     const type = searchParams.get('type');
     const isActive = searchParams.get('isActive');
@@ -31,15 +32,22 @@ export async function GET(request: NextRequest) {
       ];
     }
 
-    const properties = await anyDb.property.findMany({
-      where,
-      include: {
-        propertyGroup: true,
-      },
-      orderBy: { name: 'asc' },
-    });
+    Object.assign(where, getPropertyFilter(profile));
 
-    return Response.json({ data: properties, error: null });
+    const [items, total] = await Promise.all([
+      db.property.findMany({
+        where,
+        include: {
+          propertyGroup: true,
+        },
+        orderBy: { name: 'asc' },
+        skip,
+        take,
+      }),
+      db.property.count({ where }),
+    ]);
+
+    return Response.json({ data: items, pagination: buildPaginationMeta(total, page, limit), error: null });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error('[GET /api/properties]', err);
@@ -78,7 +86,7 @@ export async function POST(request: NextRequest) {
     // Generate a unique supabaseId for external integration
     const supabaseId = `prop_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 
-    const property = await anyDb.property.create({
+    const property = await db.property.create({
       data: {
         supabaseId,
         name,

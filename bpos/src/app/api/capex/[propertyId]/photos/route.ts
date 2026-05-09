@@ -1,14 +1,16 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
+import { hasPropertyAccess } from '@/lib/auth/property-access';
 
 type RouteContext = { params: Promise<{ propertyId: string }> };
 
+// 5 MB limit expressed as max base64 string length.
+// base64 encodes 3 bytes into 4 chars, so 5 MB ≈ 6,990,507 chars.
+const MAX_BASE64_LENGTH = Math.ceil(5 * 1024 * 1024 * (4 / 3));
+
 async function resolveCapExProjectId(propertyId: number): Promise<number | null> {
-  const project = await anyDb.capExProject.findUnique({
+  const project = await db.capExProject.findUnique({
     where: { propertyId },
     select: { id: true },
   });
@@ -17,7 +19,7 @@ async function resolveCapExProjectId(propertyId: number): Promise<number | null>
 
 export async function GET(_request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('capex', 'read');
+    const { profile } = await requirePermission('capex', 'read');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -29,6 +31,13 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
     const capExProjectId = await resolveCapExProjectId(pid);
     if (capExProjectId === null) {
       return Response.json(
@@ -37,7 +46,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const photos = await anyDb.capExPhoto.findMany({
+    const photos = await db.capExPhoto.findMany({
       where: { capExProjectId },
       include: {
         uploadedByProfile: { select: { id: true, firstName: true, lastName: true } },
@@ -81,6 +90,13 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
     const contentType = request.headers.get('content-type') ?? '';
     let url: string | null = null;
     let caption: string | null = null;
@@ -120,17 +136,25 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    // Enforce 5 MB size limit for base64 data URLs stored in the database
+    if (url.startsWith('data:') && url.length > MAX_BASE64_LENGTH) {
+      return Response.json(
+        { data: null, error: { message: 'Photo exceeds 5 MB size limit' } },
+        { status: 413 }
+      );
+    }
+
     // Ensure CapEx project exists (create if not)
     let capExProjectId = await resolveCapExProjectId(pid);
     if (capExProjectId === null) {
-      const project = await anyDb.capExProject.create({
+      const project = await db.capExProject.create({
         data: { propertyId: pid },
         select: { id: true },
       });
       capExProjectId = project.id;
     }
 
-    const photo = await anyDb.capExPhoto.create({
+    const photo = await db.capExPhoto.create({
       data: {
         capExProjectId,
         url,

@@ -2,8 +2,6 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -57,7 +55,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const profile = await anyDb.profile.update({
+    const profile = await db.profile.update({
       where: { id },
       data,
     });
@@ -87,7 +85,7 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
     }
 
     // Soft delete — set status to DISABLED rather than deleting the auth user
-    const profile = await anyDb.profile.update({
+    const profile = await db.profile.update({
       where: { id },
       data: { status: 'DISABLED' },
     });

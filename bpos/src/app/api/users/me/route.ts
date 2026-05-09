@@ -8,7 +8,7 @@ import { getAuthUser } from '@/lib/auth/guards';
  * Used by the useUser() hook on the client.
  *
  * Responses:
- *   200  { data: ProfileRecord }
+ *   200  { data: Profile }
  *   401  { data: null, error: { message: "Unauthorized" } }
  */
 export async function GET(): Promise<NextResponse> {

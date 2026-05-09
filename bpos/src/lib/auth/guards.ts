@@ -20,22 +20,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { db } from '@/lib/db';
 import { getPermission, type ModuleKey, type UserRole } from '@/lib/auth/permissions';
-
-// ── Inline profile type ───────────────────────────────────────────────────────
-// This mirrors the Profile model in prisma/schema.prisma.
-// Replace with `import type { Profile } from '@/generated/prisma/client'`
-// once `npx prisma generate` has been run.
-
-export type ProfileRecord = {
-  id: string;
-  email: string;
-  firstName: string;
-  lastName: string;
-  role: string;
-  status: string;
-  mustChangePassword: boolean;
-  propertyAccess: unknown;
-};
+import type { Profile } from '@/generated/prisma';
 
 // Supabase User shape we care about (subset of the full type)
 export type SupabaseUser = {
@@ -46,7 +31,7 @@ export type SupabaseUser = {
 // Combined result returned by all guard functions
 export type AuthResult = {
   user: SupabaseUser;
-  profile: ProfileRecord;
+  profile: Profile;
 };
 
 // ── Auth error helpers ────────────────────────────────────────────────────────
@@ -65,8 +50,8 @@ function forbiddenResponse(message = 'Forbidden'): Response {
  * Retrieves the currently authenticated Supabase user and their BPOS profile.
  * Returns null when the session is absent or the profile does not exist.
  *
- * Does NOT throw — use this when you want to handle the unauthenticated case
- * yourself.
+ * Re-throws unexpected database errors so callers can distinguish "not
+ * authenticated" (null) from "database failure" (thrown error).
  */
 export async function getAuthUser(): Promise<AuthResult | null> {
   const supabase = await createClient();
@@ -82,16 +67,9 @@ export async function getAuthUser(): Promise<AuthResult | null> {
 
   // Query the profile by the Supabase user id.
   // The Profile model uses the Supabase auth UUID as its primary key.
-  let profile: ProfileRecord | null = null;
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    profile = await (db as any).profile.findUnique({
-      where: { id: user.id },
-    }) as ProfileRecord | null;
-  } catch (err) {
-    console.error('[getAuthUser] Prisma query failed:', err);
-    return null;
-  }
+  const profile = await db.profile.findUnique({
+    where: { id: user.id },
+  });
 
   if (!profile) {
     return null;

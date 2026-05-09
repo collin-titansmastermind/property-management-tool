@@ -1,9 +1,8 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { parsePagination, buildPaginationMeta } from '@/lib/pagination';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 export async function GET(request: NextRequest) {
   try {
@@ -14,6 +13,7 @@ export async function GET(request: NextRequest) {
     const startMonth = searchParams.get('startMonth');
     const endMonth = searchParams.get('endMonth');
     const category = searchParams.get('category');
+    const { page, limit, skip, take } = parsePagination(searchParams);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const where: Record<string, any> = {};
@@ -27,13 +27,18 @@ export async function GET(request: NextRequest) {
       if (endMonth) where.month.lte = new Date(endMonth);
     }
 
-    const snapshots = await anyDb.financialSnapshot.findMany({
-      where,
-      include: { property: { select: { id: true, name: true } } },
-      orderBy: [{ propertyId: 'asc' }, { month: 'asc' }, { accountCode: 'asc' }],
-    });
+    const [snapshots, total] = await Promise.all([
+      db.financialSnapshot.findMany({
+        where,
+        include: { property: { select: { id: true, name: true } } },
+        orderBy: [{ propertyId: 'asc' }, { month: 'asc' }, { accountCode: 'asc' }],
+        skip,
+        take,
+      }),
+      db.financialSnapshot.count({ where }),
+    ]);
 
-    return Response.json({ data: snapshots, error: null });
+    return Response.json({ data: snapshots, pagination: buildPaginationMeta(total, page, limit), error: null });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error('[GET /api/financials/snapshots]', err);

@@ -10,14 +10,14 @@ import {
 } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import type { User } from '@supabase/supabase-js';
-import type { ProfileRecord } from '@/lib/auth/guards';
+import type { Profile } from '@/generated/prisma';
 import type { UserRole } from '@/lib/auth/permissions';
 
 // ── Context value ──────────────────────────────────────────────────────────────
 
 export type UserContextValue = {
   user: User | null;
-  profile: ProfileRecord | null;
+  profile: Profile | null;
   role: UserRole | null;
   isLoading: boolean;
   error: string | null;
@@ -29,7 +29,7 @@ const UserContext = createContext<UserContextValue | null>(null);
 
 export function UserProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<ProfileRecord | null>(null);
+  const [profile, setProfile] = useState<Profile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,7 +49,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
         );
       }
 
-      const body = (await res.json()) as { data: ProfileRecord };
+      const body = (await res.json()) as { data: Profile };
       setProfile(body.data);
       setError(null);
     } catch (err) {

@@ -2,8 +2,6 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -21,7 +19,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const underwriting = await anyDb.dealUnderwriting.findUnique({
+    const underwriting = await db.dealUnderwriting.findUnique({
       where: { dealId },
     });
 
@@ -67,7 +65,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const underwriting = await anyDb.dealUnderwriting.upsert({
+    const underwriting = await db.dealUnderwriting.upsert({
       where: { dealId },
       create: {
         dealId,

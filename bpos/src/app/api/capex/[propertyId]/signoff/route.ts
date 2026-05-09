@@ -1,14 +1,13 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { hasPropertyAccess } from '@/lib/auth/property-access';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ propertyId: string }> };
 
 async function resolveCapExProjectId(propertyId: number): Promise<number | null> {
-  const project = await anyDb.capExProject.findUnique({
+  const project = await db.capExProject.findUnique({
     where: { propertyId },
     select: { id: true },
   });
@@ -26,6 +25,13 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       return Response.json(
         { data: null, error: { message: 'Invalid propertyId' } },
         { status: 400 }
+      );
+    }
+
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
       );
     }
 
@@ -47,7 +53,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const signoff = await anyDb.capExSignoff.create({
+    const signoff = await db.capExSignoff.create({
       data: {
         capExProjectId,
         signedBy: profile.id,

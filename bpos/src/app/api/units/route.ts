@@ -1,9 +1,8 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { parsePagination, buildPaginationMeta } from '@/lib/pagination';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 export async function GET(request: NextRequest) {
   try {
@@ -12,26 +11,32 @@ export async function GET(request: NextRequest) {
     const { searchParams } = request.nextUrl;
     const propertyId = searchParams.get('propertyId');
     const isOccupied = searchParams.get('isOccupied');
+    const { page, limit, skip, take } = parsePagination(searchParams);
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const where: Record<string, any> = {};
     if (propertyId) where.propertyId = parseInt(propertyId, 10);
     if (isOccupied !== null) where.isOccupied = isOccupied !== 'false';
 
-    const units = await anyDb.rentalUnit.findMany({
-      where,
-      include: {
-        property: { select: { id: true, name: true } },
-        leases: {
-          where: { isActive: true },
-          orderBy: { leaseEnd: 'desc' },
-          take: 1,
+    const [units, total] = await Promise.all([
+      db.rentalUnit.findMany({
+        where,
+        include: {
+          property: { select: { id: true, name: true } },
+          leases: {
+            where: { isActive: true },
+            orderBy: { leaseEnd: 'desc' },
+            take: 1,
+          },
         },
-      },
-      orderBy: [{ propertyId: 'asc' }, { unitNumber: 'asc' }],
-    });
+        orderBy: [{ propertyId: 'asc' }, { unitNumber: 'asc' }],
+        skip,
+        take,
+      }),
+      db.rentalUnit.count({ where }),
+    ]);
 
-    return Response.json({ data: units, error: null });
+    return Response.json({ data: units, pagination: buildPaginationMeta(total, page, limit), error: null });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error('[GET /api/units]', err);

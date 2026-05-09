@@ -1,15 +1,15 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requireAuth, requirePermission } from '@/lib/auth/guards';
+import { parsePagination, buildPaginationMeta } from '@/lib/pagination';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 export async function GET(request: NextRequest) {
   try {
     await requirePermission('dashboard', 'read');
 
     const { searchParams } = request.nextUrl;
+    const { page, limit, skip, take } = parsePagination(searchParams);
     const propertyId = searchParams.get('propertyId');
     const severity = searchParams.get('severity');
     const category = searchParams.get('category');
@@ -24,13 +24,18 @@ export async function GET(request: NextRequest) {
     if (severity) where.severity = severity;
     if (category) where.category = category;
 
-    const alerts = await anyDb.alert.findMany({
-      where,
-      include: { property: { select: { id: true, name: true } } },
-      orderBy: [{ severity: 'asc' }, { createdAt: 'desc' }],
-    });
+    const [items, total] = await Promise.all([
+      db.alert.findMany({
+        where,
+        include: { property: { select: { id: true, name: true } } },
+        orderBy: [{ severity: 'asc' }, { createdAt: 'desc' }],
+        skip,
+        take,
+      }),
+      db.alert.count({ where }),
+    ]);
 
-    return Response.json({ data: alerts, error: null });
+    return Response.json({ data: items, pagination: buildPaginationMeta(total, page, limit), error: null });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error('[GET /api/alerts]', err);
@@ -55,7 +60,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const alert = await anyDb.alert.create({
+    const alert = await db.alert.create({
       data: {
         propertyId: parseInt(propertyId, 10),
         profileId: profile.id,

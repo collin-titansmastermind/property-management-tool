@@ -1,9 +1,8 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { hasPropertyAccess } from '@/lib/auth/property-access';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ propertyId: string }> };
 
@@ -21,6 +20,13 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const { department, notes } = body;
 
@@ -32,7 +38,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     }
 
     // Fetch the plan lock for this property
-    const planLock = await anyDb.planLock.findUnique({
+    const planLock = await db.planLock.findUnique({
       where: { propertyId: pid },
       include: {
         gates: true,
@@ -62,7 +68,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     );
 
     if (existingApproval) {
-      await anyDb.planLockApproval.update({
+      await db.planLockApproval.update({
         where: { id: existingApproval.id },
         data: {
           isApproved: true,
@@ -72,7 +78,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
         },
       });
     } else {
-      await anyDb.planLockApproval.create({
+      await db.planLockApproval.create({
         data: {
           planLockId: planLock.id,
           department,
@@ -85,7 +91,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     }
 
     // Reload approvals to check if all are done
-    const updatedApprovals = await anyDb.planLockApproval.findMany({
+    const updatedApprovals = await db.planLockApproval.findMany({
       where: { planLockId: planLock.id },
     });
 
@@ -97,13 +103,13 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const planLockUpdateData: Record<string, any> = {};
 
-    if (allGatesComplete && allApprovalsComplete && planLock.state !== 'LOCKED') {
+    if (allGatesComplete && allApprovalsComplete) {
       planLockUpdateData.state = 'LOCKED';
       planLockUpdateData.lockedAt = now;
       planLockUpdateData.lockedBy = profile.id;
     }
 
-    const updated = await anyDb.planLock.update({
+    const updated = await db.planLock.update({
       where: { id: planLock.id },
       data: Object.keys(planLockUpdateData).length > 0 ? planLockUpdateData : {},
       include: {

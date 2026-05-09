@@ -1,9 +1,8 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { hasPropertyAccess } from '@/lib/auth/property-access';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ propertyId: string }> };
 
@@ -22,7 +21,7 @@ const PLAN_LOCK_INCLUDE = {
 
 export async function GET(_request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('planlock', 'read');
+    const { profile } = await requirePermission('planlock', 'read');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -34,7 +33,14 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const planLock = await anyDb.planLock.findUnique({
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
+    const planLock = await db.planLock.findUnique({
       where: { propertyId: pid },
       include: PLAN_LOCK_INCLUDE,
     });
@@ -59,7 +65,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
 
 export async function POST(request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('planlock', 'edit');
+    const { profile } = await requirePermission('planlock', 'edit');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -71,11 +77,18 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const { gates, budgets } = body;
 
     // Check if a plan lock already exists
-    const existing = await anyDb.planLock.findUnique({ where: { propertyId: pid } });
+    const existing = await db.planLock.findUnique({ where: { propertyId: pid } });
     if (existing) {
       return Response.json(
         { data: null, error: { message: 'Plan lock already exists for this property' } },
@@ -83,7 +96,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const planLock = await anyDb.planLock.create({
+    const planLock = await db.planLock.create({
       data: {
         propertyId: pid,
         state: 'DRAFT',
@@ -126,7 +139,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
 
 export async function PUT(request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('planlock', 'edit');
+    const { profile } = await requirePermission('planlock', 'edit');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -138,6 +151,13 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const { state } = body;
 
@@ -145,7 +165,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
     const data: Record<string, any> = {};
     if (state !== undefined) data.state = state;
 
-    const planLock = await anyDb.planLock.update({
+    const planLock = await db.planLock.update({
       where: { propertyId: pid },
       data,
       include: PLAN_LOCK_INCLUDE,

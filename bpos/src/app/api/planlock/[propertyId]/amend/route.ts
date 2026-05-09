@@ -1,9 +1,8 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { hasPropertyAccess } from '@/lib/auth/property-access';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ propertyId: string }> };
 
@@ -21,6 +20,13 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json();
     const { reason, changes } = body;
 
@@ -31,7 +37,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const planLock = await anyDb.planLock.findUnique({
+    const planLock = await db.planLock.findUnique({
       where: { propertyId: pid },
     });
 
@@ -50,7 +56,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     }
 
     // Create the amendment record and transition state to AMENDED
-    await anyDb.amendment.create({
+    await db.amendment.create({
       data: {
         planLockId: planLock.id,
         requestedBy: profile.id,
@@ -59,7 +65,7 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       },
     });
 
-    const updated = await anyDb.planLock.update({
+    const updated = await db.planLock.update({
       where: { id: planLock.id },
       data: { state: 'AMENDED' },
       include: {

@@ -1,24 +1,34 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requireAuth, requirePermission } from '@/lib/auth/guards';
+import { parsePagination, buildPaginationMeta } from '@/lib/pagination';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
-export async function GET() {
+export async function GET(request: NextRequest) {
   try {
     await requireAuth();
 
-    const groups = await anyDb.propertyGroup.findMany({
-      include: {
-        _count: {
-          select: { properties: true },
-        },
-      },
-      orderBy: { name: 'asc' },
-    });
+    const { searchParams } = request.nextUrl;
+    const { page, limit, skip, take } = parsePagination(searchParams);
 
-    return Response.json({ data: groups, error: null });
+    const where = {};
+
+    const [groups, total] = await Promise.all([
+      db.propertyGroup.findMany({
+        where,
+        include: {
+          _count: {
+            select: { properties: true },
+          },
+        },
+        orderBy: { name: 'asc' },
+        skip,
+        take,
+      }),
+      db.propertyGroup.count({ where }),
+    ]);
+
+    return Response.json({ data: groups, pagination: buildPaginationMeta(total, page, limit), error: null });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error('[GET /api/property-groups]', err);
@@ -43,7 +53,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const group = await anyDb.propertyGroup.create({
+    const group = await db.propertyGroup.create({
       data: { name, description: description ?? null },
     });
 

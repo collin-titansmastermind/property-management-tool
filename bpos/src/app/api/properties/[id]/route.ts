@@ -1,15 +1,14 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requireAuth, requirePermission } from '@/lib/auth/guards';
+import { hasPropertyAccess } from '@/lib/auth/property-access';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
 export async function PATCH(request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('tracking', 'edit');
+    const { profile } = await requirePermission('tracking', 'edit');
 
     const { id } = await params;
     const propertyId = parseInt(id, 10);
@@ -18,6 +17,13 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
       return Response.json(
         { data: null, error: { message: 'Invalid property id' } },
         { status: 400 }
+      );
+    }
+
+    if (!hasPropertyAccess(profile, propertyId)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
       );
     }
 
@@ -50,7 +56,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     if (propertyGroupId !== undefined) data.propertyGroupId = propertyGroupId ? parseInt(propertyGroupId, 10) : null;
     if (isActive !== undefined) data.isActive = isActive;
 
-    const property = await anyDb.property.update({
+    const property = await db.property.update({
       where: { id: propertyId },
       data,
       include: { propertyGroup: true },
@@ -88,8 +94,15 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    if (!hasPropertyAccess(profile, propertyId)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
     // Soft delete
-    const property = await anyDb.property.update({
+    const property = await db.property.update({
       where: { id: propertyId },
       data: { isActive: false },
     });

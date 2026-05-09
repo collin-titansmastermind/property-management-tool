@@ -1,14 +1,13 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { hasPropertyAccess } from '@/lib/auth/property-access';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ propertyId: string }> };
 
 async function resolveCapExProjectId(propertyId: number): Promise<number | null> {
-  const project = await anyDb.capExProject.findUnique({
+  const project = await db.capExProject.findUnique({
     where: { propertyId },
     select: { id: true },
   });
@@ -17,7 +16,7 @@ async function resolveCapExProjectId(propertyId: number): Promise<number | null>
 
 export async function GET(_request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('capex', 'read');
+    const { profile } = await requirePermission('capex', 'read');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -29,6 +28,13 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
     const capExProjectId = await resolveCapExProjectId(pid);
     if (capExProjectId === null) {
       return Response.json(
@@ -37,7 +43,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const turns = await anyDb.capExUnitTurn.findMany({
+    const turns = await db.capExUnitTurn.findMany({
       where: { capExProjectId },
       orderBy: { createdAt: 'asc' },
     });
@@ -55,7 +61,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
 
 export async function POST(request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('capex', 'edit');
+    const { profile } = await requirePermission('capex', 'edit');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -64,6 +70,13 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
       return Response.json(
         { data: null, error: { message: 'Invalid propertyId' } },
         { status: 400 }
+      );
+    }
+
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
       );
     }
 
@@ -80,14 +93,14 @@ export async function POST(request: NextRequest, { params }: RouteContext) {
     // Ensure CapEx project exists (create if not)
     let capExProjectId = await resolveCapExProjectId(pid);
     if (capExProjectId === null) {
-      const project = await anyDb.capExProject.create({
+      const project = await db.capExProject.create({
         data: { propertyId: pid },
         select: { id: true },
       });
       capExProjectId = project.id;
     }
 
-    const turn = await anyDb.capExUnitTurn.create({
+    const turn = await db.capExUnitTurn.create({
       data: {
         capExProjectId,
         unitNumber,

@@ -2,8 +2,6 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requireAuth } from '@/lib/auth/guards';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ resource: string }> };
 
@@ -37,13 +35,13 @@ async function fetchProperties(searchParams: URLSearchParams) {
   const groupId = searchParams.get('groupId');
   if (groupId) where.propertyGroupId = parseInt(groupId, 10);
 
-  const rows = await anyDb.property.findMany({
+  const rows = await db.property.findMany({
     where,
     include: { propertyGroup: { select: { name: true } } },
     orderBy: { name: 'asc' },
   });
 
-  return rows.map((p: Record<string, unknown> & { propertyGroup?: { name?: string } }) => ({
+  return rows.map((p) => ({
     id: p.id,
     name: p.name,
     address: p.address,
@@ -67,13 +65,13 @@ async function fetchDeals(searchParams: URLSearchParams) {
   if (phase) where.phase = phase;
   if (propertyId) where.propertyId = parseInt(propertyId, 10);
 
-  const rows = await anyDb.deal.findMany({
+  const rows = await db.deal.findMany({
     where,
     include: { property: { select: { name: true } } },
     orderBy: { createdAt: 'desc' },
   });
 
-  return rows.map((d: Record<string, unknown> & { property?: { name?: string } }) => ({
+  return rows.map((d) => ({
     id: d.id,
     name: d.name,
     property: d.property?.name ?? '',
@@ -96,13 +94,13 @@ async function fetchBudgets(searchParams: URLSearchParams) {
   if (propertyId) where.propertyId = parseInt(propertyId, 10);
   if (year) where.year = parseInt(year, 10);
 
-  const rows = await anyDb.budget.findMany({
+  const rows = await db.budget.findMany({
     where,
     include: { property: { select: { name: true } } },
     orderBy: [{ propertyId: 'asc' }, { year: 'desc' }],
   });
 
-  return rows.map((b: Record<string, unknown> & { property?: { name?: string } }) => ({
+  return rows.map((b) => ({
     id: b.id,
     property: b.property?.name ?? '',
     year: b.year,
@@ -123,7 +121,7 @@ async function fetchActuals(searchParams: URLSearchParams) {
   if (year) where.year = parseInt(year, 10);
   if (month) where.month = parseInt(month, 10);
 
-  const rows = await anyDb.actual.findMany({
+  const rows = await db.actual.findMany({
     where,
     include: { property: { select: { name: true } } },
     orderBy: [{ year: 'desc' }, { month: 'desc' }],
@@ -138,7 +136,7 @@ async function fetchActuals(searchParams: URLSearchParams) {
   }
   const sortedCodes = Array.from(allCodes).sort();
 
-  return rows.map((a: Record<string, unknown> & { property?: { name?: string }; values?: Record<string, unknown> }) => {
+  return rows.map((a) => {
     const flat: Record<string, unknown> = {
       id: a.id,
       property: a.property?.name ?? '',
@@ -163,13 +161,13 @@ async function fetchAlerts(searchParams: URLSearchParams) {
   if (severity) where.severity = severity;
   if (category) where.category = category;
 
-  const rows = await anyDb.alert.findMany({
+  const rows = await db.alert.findMany({
     where,
     include: { property: { select: { name: true } } },
     orderBy: { createdAt: 'desc' },
   });
 
-  return rows.map((a: Record<string, unknown> & { property?: { name?: string } }) => ({
+  return rows.map((a) => ({
     id: a.id,
     property: a.property?.name ?? '',
     category: a.category,
@@ -193,7 +191,7 @@ async function fetchUnits(searchParams: URLSearchParams) {
   if (propertyId) where.propertyId = parseInt(propertyId, 10);
   if (isOccupied !== null) where.isOccupied = isOccupied !== 'false';
 
-  const rows = await anyDb.rentalUnit.findMany({
+  const rows = await db.rentalUnit.findMany({
     where,
     include: {
       property: { select: { name: true } },
@@ -206,10 +204,7 @@ async function fetchUnits(searchParams: URLSearchParams) {
     orderBy: [{ propertyId: 'asc' }, { unitNumber: 'asc' }],
   });
 
-  return rows.map((u: Record<string, unknown> & {
-    property?: { name?: string };
-    leases?: Array<{ tenantName?: string; leaseStart?: Date; leaseEnd?: Date; monthlyRent?: number }>;
-  }) => {
+  return rows.map((u) => {
     const activeLease = u.leases?.[0];
     return {
       id: u.id,
@@ -240,13 +235,13 @@ async function fetchOccupancy(searchParams: URLSearchParams) {
     if (endMonth) where.month.lte = new Date(endMonth);
   }
 
-  const rows = await anyDb.occupancySnapshot.findMany({
+  const rows = await db.occupancySnapshot.findMany({
     where,
     include: { property: { select: { name: true } } },
     orderBy: [{ propertyId: 'asc' }, { month: 'asc' }],
   });
 
-  return rows.map((o: Record<string, unknown> & { property?: { name?: string } }) => ({
+  return rows.map((o) => ({
     id: o.id,
     property: o.property?.name ?? '',
     month: o.month,

@@ -1,15 +1,15 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { parsePagination, buildPaginationMeta } from '@/lib/pagination';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 export async function GET(request: NextRequest) {
   try {
     await requirePermission('tracking', 'read');
 
     const { searchParams } = request.nextUrl;
+    const { page, limit, skip, take } = parsePagination(searchParams);
     const propertyId = searchParams.get('propertyId');
     const year = searchParams.get('year');
 
@@ -18,13 +18,18 @@ export async function GET(request: NextRequest) {
     if (propertyId) where.propertyId = parseInt(propertyId, 10);
     if (year) where.year = parseInt(year, 10);
 
-    const budgets = await anyDb.budget.findMany({
-      where,
-      include: { property: { select: { id: true, name: true } } },
-      orderBy: [{ propertyId: 'asc' }, { year: 'desc' }],
-    });
+    const [items, total] = await Promise.all([
+      db.budget.findMany({
+        where,
+        include: { property: { select: { id: true, name: true } } },
+        orderBy: [{ propertyId: 'asc' }, { year: 'desc' }],
+        skip,
+        take,
+      }),
+      db.budget.count({ where }),
+    ]);
 
-    return Response.json({ data: budgets, error: null });
+    return Response.json({ data: items, pagination: buildPaginationMeta(total, page, limit), error: null });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error('[GET /api/budgets]', err);
@@ -49,7 +54,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const budget = await anyDb.budget.create({
+    const budget = await db.budget.create({
       data: {
         propertyId: parseInt(propertyId, 10),
         year: parseInt(year, 10),

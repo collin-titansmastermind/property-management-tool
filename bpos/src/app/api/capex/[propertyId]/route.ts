@@ -1,9 +1,8 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { hasPropertyAccess } from '@/lib/auth/property-access';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ propertyId: string }> };
 
@@ -26,7 +25,7 @@ const CAPEX_INCLUDE = {
 
 export async function GET(_request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('capex', 'read');
+    const { profile } = await requirePermission('capex', 'read');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -38,7 +37,14 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const capexProject = await anyDb.capExProject.findUnique({
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
+    const capexProject = await db.capExProject.findUnique({
       where: { propertyId: pid },
       include: CAPEX_INCLUDE,
     });
@@ -63,7 +69,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
 
 export async function PUT(request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('capex', 'edit');
+    const { profile } = await requirePermission('capex', 'edit');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -72,6 +78,13 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       return Response.json(
         { data: null, error: { message: 'Invalid propertyId' } },
         { status: 400 }
+      );
+    }
+
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
       );
     }
 
@@ -84,7 +97,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
     if (totalSpent !== undefined) data.totalSpent = parseFloat(totalSpent);
     if (notes !== undefined) data.notes = notes;
 
-    const capexProject = await anyDb.capExProject.upsert({
+    const capexProject = await db.capExProject.upsert({
       where: { propertyId: pid },
       create: {
         propertyId: pid,

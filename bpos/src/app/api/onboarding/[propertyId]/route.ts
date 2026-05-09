@@ -1,15 +1,14 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
+import { hasPropertyAccess } from '@/lib/auth/property-access';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ propertyId: string }> };
 
 export async function GET(_request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('onboarding', 'read');
+    const { profile } = await requirePermission('onboarding', 'read');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -21,7 +20,14 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const onboarding = await anyDb.onboarding.findUnique({
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
+      );
+    }
+
+    const onboarding = await db.onboarding.findUnique({
       where: { propertyId: pid },
       include: { property: { select: { id: true, name: true } } },
     });
@@ -46,7 +52,7 @@ export async function GET(_request: NextRequest, { params }: RouteContext) {
 
 export async function PUT(request: NextRequest, { params }: RouteContext) {
   try {
-    await requirePermission('onboarding', 'edit');
+    const { profile } = await requirePermission('onboarding', 'edit');
 
     const { propertyId } = await params;
     const pid = parseInt(propertyId, 10);
@@ -55,6 +61,13 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       return Response.json(
         { data: null, error: { message: 'Invalid propertyId' } },
         { status: 400 }
+      );
+    }
+
+    if (!hasPropertyAccess(profile, pid)) {
+      return Response.json(
+        { data: null, error: { message: 'Access denied to this property' } },
+        { status: 403 }
       );
     }
 
@@ -68,7 +81,7 @@ export async function PUT(request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    const onboarding = await anyDb.onboarding.upsert({
+    const onboarding = await db.onboarding.upsert({
       where: { propertyId: pid },
       create: {
         propertyId: pid,

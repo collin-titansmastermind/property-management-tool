@@ -2,8 +2,6 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 /**
  * Expected CSV format (header row required):
@@ -93,7 +91,7 @@ export async function POST(request: NextRequest) {
 
     for (const { propertyId, year, month, values } of grouped.values()) {
       // Fetch existing record to merge values rather than overwrite
-      const existing = await anyDb.actual.findUnique({
+      const existing = await db.actual.findUnique({
         where: { propertyId_year_month: { propertyId, year, month } },
       });
 
@@ -101,7 +99,7 @@ export async function POST(request: NextRequest) {
         ? { ...(existing.values as Record<string, number>), ...values }
         : values;
 
-      await anyDb.actual.upsert({
+      await db.actual.upsert({
         where: { propertyId_year_month: { propertyId, year, month } },
         create: { propertyId, year, month, values: mergedValues },
         update: { values: mergedValues },

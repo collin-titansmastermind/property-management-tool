@@ -1,14 +1,14 @@
 'use client';
 
 import { useUserContext, type UserContextValue } from '@/contexts/user-context';
-import type { ProfileRecord } from '@/lib/auth/guards';
+import type { Profile } from '@/generated/prisma';
 import type { UserRole } from '@/lib/auth/permissions';
 
 // ── Return type ───────────────────────────────────────────────────────────────
 
 export type UseUserResult = {
   user: UserContextValue['user'];
-  profile: ProfileRecord | null;
+  profile: Profile | null;
   role: UserRole | null;
   isLoading: boolean;
   error: string | null;

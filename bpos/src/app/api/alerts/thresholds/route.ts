@@ -2,8 +2,6 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requireAuth, requirePermission } from '@/lib/auth/guards';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 const SINGLETON_ID = 1;
 
@@ -21,13 +19,13 @@ export async function GET() {
   try {
     await requireAuth();
 
-    let thresholds = await anyDb.alertThreshold.findUnique({
+    let thresholds = await db.alertThreshold.findUnique({
       where: { id: SINGLETON_ID },
     });
 
     // Auto-create the singleton row with defaults if it doesn't exist
     if (!thresholds) {
-      thresholds = await anyDb.alertThreshold.create({
+      thresholds = await db.alertThreshold.create({
         data: { id: SINGLETON_ID, ...DEFAULT_THRESHOLDS },
       });
     }
@@ -68,7 +66,7 @@ export async function PUT(request: NextRequest) {
     if (collectionsMin !== undefined) data.collectionsMin = parseFloat(collectionsMin);
     if (cfNegativeMonths !== undefined) data.cfNegativeMonths = parseInt(cfNegativeMonths, 10);
 
-    const thresholds = await anyDb.alertThreshold.upsert({
+    const thresholds = await db.alertThreshold.upsert({
       where: { id: SINGLETON_ID },
       create: { id: SINGLETON_ID, ...DEFAULT_THRESHOLDS, ...data },
       update: data,

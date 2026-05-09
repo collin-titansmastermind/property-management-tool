@@ -2,8 +2,6 @@ import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requirePermission } from '@/lib/auth/guards';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 type RouteContext = { params: Promise<{ id: string }> };
 
@@ -31,7 +29,7 @@ export async function PATCH(request: NextRequest, { params }: RouteContext) {
     if (totalExpense !== undefined) data.totalExpense = totalExpense != null ? parseFloat(totalExpense) : null;
     if (noi !== undefined) data.noi = noi != null ? parseFloat(noi) : null;
 
-    const budget = await anyDb.budget.update({
+    const budget = await db.budget.update({
       where: { id: budgetId },
       data,
       include: { property: { select: { id: true, name: true } } },
@@ -62,7 +60,7 @@ export async function DELETE(_request: NextRequest, { params }: RouteContext) {
       );
     }
 
-    await anyDb.budget.delete({ where: { id: budgetId } });
+    await db.budget.delete({ where: { id: budgetId } });
 
     return Response.json({ data: { id: budgetId }, error: null });
   } catch (err) {

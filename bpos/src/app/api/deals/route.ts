@@ -1,15 +1,15 @@
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { requireAuth, requirePermission } from '@/lib/auth/guards';
+import { parsePagination, buildPaginationMeta } from '@/lib/pagination';
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const anyDb = db as any;
 
 export async function GET(request: NextRequest) {
   try {
     await requirePermission('screening', 'read');
 
     const { searchParams } = request.nextUrl;
+    const { page, limit, skip, take } = parsePagination(searchParams);
     const phase = searchParams.get('phase');
     const propertyId = searchParams.get('propertyId');
     const search = searchParams.get('search');
@@ -27,18 +27,23 @@ export async function GET(request: NextRequest) {
       ];
     }
 
-    const deals = await anyDb.deal.findMany({
-      where,
-      include: {
-        property: true,
-        screening: true,
-        underwriting: true,
-        diligence: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const [items, total] = await Promise.all([
+      db.deal.findMany({
+        where,
+        include: {
+          property: true,
+          screening: true,
+          underwriting: true,
+          diligence: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take,
+      }),
+      db.deal.count({ where }),
+    ]);
 
-    return Response.json({ data: deals, error: null });
+    return Response.json({ data: items, pagination: buildPaginationMeta(total, page, limit), error: null });
   } catch (err) {
     if (err instanceof Response) return err;
     console.error('[GET /api/deals]', err);
@@ -63,7 +68,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const deal = await anyDb.deal.create({
+    const deal = await db.deal.create({
       data: {
         propertyId: parseInt(propertyId, 10),
         name,
