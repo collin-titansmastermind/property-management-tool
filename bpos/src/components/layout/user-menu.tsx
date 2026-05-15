@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { Settings, LogOut, ChevronDown } from 'lucide-react';
 import { useUser } from '@/hooks/use-user';
 import { createClient } from '@/lib/supabase/client';
+import { cn } from '@/lib/utils';
 
 // ── User menu dropdown ─────────────────────────────────────────────────────────
 
@@ -68,23 +69,23 @@ export function UserMenu() {
         aria-haspopup="true"
         aria-expanded={isOpen}
         aria-label="User menu"
-        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-[#1a1e25]"
+        className="flex items-center gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-muted"
       >
         {/* Avatar */}
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#3d7fff]/20 text-xs font-semibold text-[#3d7fff]">
+        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/20 text-xs font-semibold text-primary">
           {isLoading ? '…' : initials}
         </span>
 
-        <span className="hidden max-w-[120px] truncate text-sm text-[#e8eaed] sm:block">
+        <span className="hidden max-w-[120px] truncate text-sm text-foreground sm:block">
           {isLoading ? 'Loading…' : fullName}
         </span>
 
         <ChevronDown
           size={13}
-          className={[
-            'shrink-0 text-[#555c66] transition-transform duration-150',
-            isOpen ? 'rotate-180' : '',
-          ].join(' ')}
+          className={cn(
+            'shrink-0 text-muted-foreground transition-transform duration-150',
+            isOpen && 'rotate-180'
+          )}
           aria-hidden="true"
         />
       </button>
@@ -93,22 +94,22 @@ export function UserMenu() {
       {isOpen && (
         <div
           role="menu"
-          className={[
+          className={cn(
             'absolute right-0 top-full z-50 mt-1.5 w-56',
-            'rounded-xl border border-white/[0.07] bg-[#1a1e25] shadow-2xl',
+            'rounded-xl border border-border bg-card shadow-2xl',
             'animate-in fade-in-0 zoom-in-95 duration-100',
-          ].join(' ')}
+          )}
         >
           {/* User info header */}
-          <div className="border-b border-white/[0.07] px-4 py-3">
-            <p className="truncate text-sm font-medium text-[#e8eaed]">{fullName}</p>
+          <div className="border-b border-border px-4 py-3">
+            <p className="truncate text-sm font-medium text-foreground">{fullName}</p>
             {roleLabel && (
-              <span className="mt-1 inline-block rounded bg-[#3d7fff]/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-[#3d7fff]">
+              <span className="mt-1 inline-block rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
                 {roleLabel}
               </span>
             )}
             {profile?.email && (
-              <p className="mt-1 truncate text-xs text-[#555c66]">{profile.email}</p>
+              <p className="mt-1 truncate text-xs text-muted-foreground">{profile.email}</p>
             )}
           </div>
 
@@ -118,7 +119,7 @@ export function UserMenu() {
               href="/dashboard/settings"
               role="menuitem"
               onClick={() => setIsOpen(false)}
-              className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-[#8c939e] transition-colors hover:bg-[#22272f] hover:text-[#e8eaed]"
+              className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
               <Settings size={14} aria-hidden="true" />
               Settings
@@ -127,7 +128,7 @@ export function UserMenu() {
             <button
               role="menuitem"
               onClick={handleLogOut}
-              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-[#8c939e] transition-colors hover:bg-[#e8504a]/10 hover:text-[#e8504a]"
+              className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
             >
               <LogOut size={14} aria-hidden="true" />
               Log Out

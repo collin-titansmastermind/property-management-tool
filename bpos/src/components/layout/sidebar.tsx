@@ -1,33 +1,34 @@
 'use client';
 
+import { useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard,
+  Handshake,
+  Building2,
   BarChart3,
-  TrendingUp,
-  Building,
-  DoorOpen,
-  GitCompare,
-  AlertTriangle,
-  Search,
-  Calculator,
-  ClipboardCheck,
-  UserPlus,
-  Activity,
-  Lock,
-  Wrench,
   Settings,
-  ChevronLeft,
-  ChevronRight,
   LogOut,
+  Sun,
+  Moon,
+  X,
 } from 'lucide-react';
+import { useTheme } from 'next-themes';
 import { usePermission } from '@/hooks/use-permission';
 import { useUser } from '@/hooks/use-user';
 import { useSidebar } from '@/hooks/use-sidebar';
 import { createClient } from '@/lib/supabase/client';
 import { useRouter } from 'next/navigation';
+import { cn } from '@/lib/utils';
 import type { ModuleKey } from '@/lib/auth/permissions';
+import type { UserRole } from '@/lib/auth/permissions';
+
+// ── Constants ──────────────────────────────────────────────────────────────────
+
+const EXPANDED_WIDTH = 240;
+const COLLAPSED_WIDTH = 64;
 
 // ── Nav item shape ─────────────────────────────────────────────────────────────
 
@@ -35,60 +36,92 @@ type NavItem = {
   label: string;
   href: string;
   icon: React.ElementType;
-  module: ModuleKey | null; // null = always visible (dashboard, settings)
+  /** Module to check for permission. null = always visible. */
+  module: ModuleKey | null;
+  /** Roles for which this item is completely hidden regardless of permission. */
+  hiddenForRoles?: UserRole[];
 };
 
-type NavSection = {
-  heading: string;
-  items: NavItem[];
-};
+// ── Route map — 5-item streamlined navigation ──────────────────────────────────
 
-// ── Route map ──────────────────────────────────────────────────────────────────
-
-const NAV_SECTIONS: NavSection[] = [
+const NAV_ITEMS: NavItem[] = [
   {
-    heading: 'OVERVIEW',
-    items: [
-      { label: 'Dashboard', href: '/dashboard', icon: LayoutDashboard, module: null },
-    ],
+    label: 'Dashboard',
+    href: '/dashboard',
+    icon: LayoutDashboard,
+    module: null,
   },
   {
-    heading: 'ANALYTICS',
-    items: [
-      { label: 'Financial Overview', href: '/dashboard/analytics',            icon: BarChart3,      module: 'dashboard' },
-      { label: 'P&L',               href: '/dashboard/analytics/pl',         icon: TrendingUp,     module: 'dashboard' },
-      { label: 'Occupancy',         href: '/dashboard/analytics/occupancy',  icon: Building,       module: 'dashboard' },
-      { label: 'Units',             href: '/dashboard/analytics/units',      icon: DoorOpen,       module: 'dashboard' },
-      { label: 'Compare',           href: '/dashboard/analytics/compare',    icon: GitCompare,     module: 'dashboard' },
-      { label: 'Delinquency',       href: '/dashboard/analytics/delinquency',icon: AlertTriangle,  module: 'dashboard' },
-    ],
+    label: 'Deals',
+    href: '/dashboard/screening',
+    icon: Handshake,
+    module: 'screening',
+    hiddenForRoles: ['PROPERTY_MANAGER', 'DASHBOARD', 'TRACKER'],
   },
   {
-    heading: 'DEAL PIPELINE',
-    items: [
-      { label: 'Screening',    href: '/dashboard/screening',    icon: Search,         module: 'screening' },
-      { label: 'Underwriting', href: '/dashboard/underwriting', icon: Calculator,     module: 'underwriting' },
-      { label: 'Diligence',    href: '/dashboard/diligence',    icon: ClipboardCheck, module: 'diligence' },
-    ],
+    label: 'Portfolio',
+    href: '/dashboard/tracking',
+    icon: Building2,
+    module: 'tracking',
+    hiddenForRoles: ['DASHBOARD'],
   },
   {
-    heading: 'OPERATIONS',
-    items: [
-      { label: 'Onboarding', href: '/dashboard/onboarding', icon: UserPlus, module: 'onboarding' },
-      { label: 'Tracking',   href: '/dashboard/tracking',   icon: Activity, module: 'tracking' },
-      { label: 'PlanLock',   href: '/dashboard/planlock',   icon: Lock,     module: 'planlock' },
-      { label: 'CapEx',      href: '/dashboard/capex',      icon: Wrench,   module: 'capex' },
-    ],
+    label: 'Analytics',
+    href: '/dashboard/analytics',
+    icon: BarChart3,
+    module: 'dashboard',
+    hiddenForRoles: ['DASHBOARD'],
   },
   {
-    heading: 'ADMIN',
-    items: [
-      { label: 'Settings', href: '/dashboard/settings', icon: Settings, module: null },
-    ],
+    label: 'Settings',
+    href: '/dashboard/settings',
+    icon: Settings,
+    module: null,
+    hiddenForRoles: ['ASSET_MANAGER', 'UNDERWRITER', 'PROPERTY_MANAGER', 'READ_ONLY', 'DASHBOARD', 'TRACKER'],
   },
 ];
 
-// ── Permission-aware nav item ──────────────────────────────────────────────────
+// ── Theme toggle ───────────────────────────────────────────────────────────────
+
+function ThemeToggle({ isCollapsed }: { isCollapsed: boolean }) {
+  const { resolvedTheme, setTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
+
+  return (
+    <button
+      onClick={() => setTheme(isDark ? 'light' : 'dark')}
+      aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+      title={isDark ? 'Light mode' : 'Dark mode'}
+      className={cn(
+        'flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors duration-100',
+        'text-[var(--sidebar-text)] hover:bg-[var(--sidebar-item-hover)] hover:text-foreground',
+        isCollapsed && 'justify-center px-0',
+      )}
+    >
+      {isDark ? (
+        <Sun size={16} aria-hidden="true" className="shrink-0" />
+      ) : (
+        <Moon size={16} aria-hidden="true" className="shrink-0" />
+      )}
+      <AnimatePresence initial={false}>
+        {!isCollapsed && (
+          <motion.span
+            key="theme-label"
+            initial={{ opacity: 0, width: 0 }}
+            animate={{ opacity: 1, width: 'auto' }}
+            exit={{ opacity: 0, width: 0 }}
+            transition={{ duration: 0.15 }}
+            className="truncate leading-none overflow-hidden"
+          >
+            {isDark ? 'Light mode' : 'Dark mode'}
+          </motion.span>
+        )}
+      </AnimatePresence>
+    </button>
+  );
+}
+
+// ── Single nav item ────────────────────────────────────────────────────────────
 
 function NavItemLink({
   item,
@@ -99,13 +132,15 @@ function NavItemLink({
   isCollapsed: boolean;
   isActive: boolean;
 }) {
-  // Modules that are null (Dashboard, Settings) are always visible.
-  // For permission-gated items, call the hook at the top level so hooks
-  // aren't called conditionally. We always call it but only use the
-  // result when module is not null.
+  const { role } = useUser();
   const perm = usePermission(item.module ?? 'dashboard');
 
-  // Hide if the module is permission-gated and the user has no access
+  // Role-level hide (overrides permission check)
+  if (role && item.hiddenForRoles?.includes(role)) {
+    return null;
+  }
+
+  // Permission-level hide
   if (item.module !== null && perm.isHidden) {
     return null;
   }
@@ -116,71 +151,46 @@ function NavItemLink({
     <Link
       href={item.href}
       title={isCollapsed ? item.label : undefined}
-      className={[
-        'group relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-all duration-150',
-        isCollapsed ? 'justify-center px-0' : '',
+      className={cn(
+        'group relative flex items-center gap-3 rounded-lg py-2 text-sm transition-colors duration-100',
+        isCollapsed ? 'justify-center px-0' : 'px-3',
         isActive
-          ? 'bg-[#1a1e25] text-[#e8eaed] font-medium'
-          : 'text-[#8c939e] hover:bg-[#1a1e25] hover:text-[#e8eaed]',
-      ].join(' ')}
+          ? 'bg-[var(--sidebar-item-active)] text-[var(--sidebar-text-active)] font-medium'
+          : 'text-[var(--sidebar-text)] hover:bg-[var(--sidebar-item-hover)] hover:text-foreground',
+      )}
     >
-      {/* Active left-bar accent */}
+      {/* Left accent bar on active */}
       {isActive && (
         <span
           aria-hidden="true"
-          className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-r-full bg-[#3d7fff]"
+          className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-r-full bg-primary"
         />
       )}
 
       <Icon
         size={16}
-        className={[
-          'shrink-0 transition-colors',
-          isActive ? 'text-[#3d7fff]' : 'text-current',
-        ].join(' ')}
         aria-hidden="true"
+        className={cn(
+          'shrink-0 transition-colors',
+          isActive ? 'text-primary' : 'text-current',
+        )}
       />
 
-      {!isCollapsed && (
-        <span className="truncate leading-none">{item.label}</span>
-      )}
+      <AnimatePresence initial={false}>
+        {!isCollapsed && (
+          <motion.span
+            key={`label-${item.href}`}
+            initial={{ opacity: 0, width: 0 }}
+            animate={{ opacity: 1, width: 'auto' }}
+            exit={{ opacity: 0, width: 0 }}
+            transition={{ duration: 0.15 }}
+            className="truncate leading-none overflow-hidden"
+          >
+            {item.label}
+          </motion.span>
+        )}
+      </AnimatePresence>
     </Link>
-  );
-}
-
-// ── NavSection ─────────────────────────────────────────────────────────────────
-
-function SidebarSection({
-  section,
-  isCollapsed,
-  pathname,
-}: {
-  section: NavSection;
-  isCollapsed: boolean;
-  pathname: string;
-}) {
-  // Check if any item in this section would be visible before rendering heading.
-  // We render items regardless; the NavItemLink handles its own visibility.
-  return (
-    <div className="space-y-0.5">
-      {!isCollapsed && (
-        <p className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-widest text-[#555c66]">
-          {section.heading}
-        </p>
-      )}
-      {section.items.map((item) => (
-        <NavItemLink
-          key={item.href}
-          item={item}
-          isCollapsed={isCollapsed}
-          isActive={
-            item.href === '/dashboard'
-              ? pathname === '/dashboard'
-              : pathname === item.href || pathname.startsWith(item.href + '/')
-          }
-        />
-      ))}
-    </div>
   );
 }
 
@@ -202,43 +212,61 @@ function SidebarUserFooter({ isCollapsed }: { isCollapsed: boolean }) {
 
   const fullName = profile
     ? `${profile.firstName} ${profile.lastName}`
-    : 'Loading…';
+    : isLoading
+    ? 'Loading…'
+    : 'Unknown';
 
-  const roleLabel = profile?.role ?? '';
+  const roleLabel = profile?.role
+    ? (profile.role as string).replace(/_/g, ' ')
+    : '';
 
   return (
     <div
-      className={[
-        'flex items-center gap-3 border-t border-white/[0.07] pt-3',
-        isCollapsed ? 'flex-col' : '',
-      ].join(' ')}
+      className={cn(
+        'flex items-center gap-3 border-t pt-3',
+        'border-[var(--sidebar-border)]',
+        isCollapsed && 'flex-col',
+      )}
     >
       {/* Avatar */}
       <div
         aria-hidden="true"
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#3d7fff]/20 text-xs font-semibold text-[#3d7fff]"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/20 text-xs font-semibold text-primary"
       >
         {isLoading ? '…' : initials}
       </div>
 
-      {!isCollapsed && (
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium leading-none text-[#e8eaed]">
-            {fullName}
-          </p>
-          {roleLabel && (
-            <p className="mt-0.5 truncate text-[11px] text-[#555c66] uppercase tracking-wider">
-              {roleLabel.replace(/_/g, ' ')}
+      <AnimatePresence initial={false}>
+        {!isCollapsed && (
+          <motion.div
+            key="user-info"
+            initial={{ opacity: 0, width: 0 }}
+            animate={{ opacity: 1, width: 'auto' }}
+            exit={{ opacity: 0, width: 0 }}
+            transition={{ duration: 0.15 }}
+            className="min-w-0 flex-1 overflow-hidden"
+          >
+            <p className="truncate text-sm font-medium leading-none text-foreground">
+              {fullName}
             </p>
-          )}
-        </div>
-      )}
+            {roleLabel && (
+              <p className="mt-0.5 truncate text-[11px] text-[var(--sidebar-heading)] uppercase tracking-wider">
+                {roleLabel}
+              </p>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       <button
         onClick={handleLogOut}
         title="Log out"
         aria-label="Log out"
-        className="ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[#555c66] transition-colors hover:bg-[#1a1e25] hover:text-[#e8504a]"
+        className={cn(
+          'flex h-7 w-7 shrink-0 items-center justify-center rounded-md',
+          'text-[var(--sidebar-text)] transition-colors hover:bg-destructive/10 hover:text-destructive',
+          !isCollapsed && 'ml-auto',
+        )}
       >
         <LogOut size={14} aria-hidden="true" />
       </button>
@@ -246,73 +274,218 @@ function SidebarUserFooter({ isCollapsed }: { isCollapsed: boolean }) {
   );
 }
 
-// ── Sidebar ────────────────────────────────────────────────────────────────────
+// ── Mobile overlay drawer ──────────────────────────────────────────────────────
 
-export function Sidebar() {
-  const pathname = usePathname();
-  const { isCollapsed, toggle } = useSidebar();
+function MobileDrawer({
+  isOpen,
+  onClose,
+  children,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  // Lock body scroll when drawer is open
+  useEffect(() => {
+    if (isOpen) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [isOpen]);
 
   return (
-    <aside
-      data-collapsed={isCollapsed}
-      className={[
-        'group/sidebar relative flex h-screen flex-col bg-[#13161b] transition-all duration-200',
-        'border-r border-white/[0.07]',
-        isCollapsed ? 'w-16' : 'w-64',
-      ].join(' ')}
-    >
-      {/* ── Brand ── */}
+    <AnimatePresence>
+      {isOpen && (
+        <>
+          {/* Backdrop */}
+          <motion.div
+            key="backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-40 bg-black/50 backdrop-blur-sm lg:hidden"
+            onClick={onClose}
+            aria-hidden="true"
+          />
+
+          {/* Drawer panel */}
+          <motion.div
+            key="drawer"
+            initial={{ x: '-100%' }}
+            animate={{ x: 0 }}
+            exit={{ x: '-100%' }}
+            transition={{ type: 'spring', damping: 30, stiffness: 300 }}
+            className={cn(
+              'fixed left-0 top-0 z-50 flex h-screen flex-col lg:hidden',
+              'bg-[var(--sidebar-bg)] border-r border-[var(--sidebar-border)]',
+            )}
+            style={{ width: EXPANDED_WIDTH }}
+          >
+            {/* Close button */}
+            <button
+              onClick={onClose}
+              aria-label="Close navigation"
+              className="absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-lg text-[var(--sidebar-text)] hover:bg-[var(--sidebar-item-hover)] hover:text-foreground transition-colors"
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+
+            {children}
+          </motion.div>
+        </>
+      )}
+    </AnimatePresence>
+  );
+}
+
+// ── Sidebar inner content ──────────────────────────────────────────────────────
+
+function SidebarContent({
+  isCollapsed,
+  pathname,
+}: {
+  isCollapsed: boolean;
+  pathname: string;
+}) {
+  return (
+    <>
+      {/* Brand */}
       <div
-        className={[
-          'flex h-14 shrink-0 items-center border-b border-white/[0.07]',
+        className={cn(
+          'flex h-14 shrink-0 items-center border-b border-[var(--sidebar-border)]',
           isCollapsed ? 'justify-center px-0' : 'px-5',
-        ].join(' ')}
+        )}
       >
-        <span className="font-display text-base font-semibold tracking-tight text-[#e8eaed]">
+        <span className="text-base font-semibold tracking-tight text-foreground select-none">
           {isCollapsed ? 'B' : 'BPOS'}
         </span>
       </div>
 
-      {/* ── Nav ── */}
+      {/* Nav */}
       <nav
         className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4"
         aria-label="Main navigation"
       >
-        <div className="space-y-5">
-          {NAV_SECTIONS.map((section) => (
-            <SidebarSection
-              key={section.heading}
-              section={section}
+        <div className="space-y-0.5">
+          {NAV_ITEMS.map((item) => (
+            <NavItemLink
+              key={item.href}
+              item={item}
               isCollapsed={isCollapsed}
-              pathname={pathname}
+              isActive={
+                item.href === '/dashboard'
+                  ? pathname === '/dashboard'
+                  : pathname === item.href || pathname.startsWith(item.href + '/')
+              }
             />
           ))}
         </div>
       </nav>
 
-      {/* ── Footer ── */}
-      <div className="shrink-0 px-3 pb-4">
+      {/* Footer */}
+      <div className="shrink-0 space-y-1 px-3 pb-4">
+        <ThemeToggle isCollapsed={isCollapsed} />
         <SidebarUserFooter isCollapsed={isCollapsed} />
+      </div>
+    </>
+  );
+}
 
-        {/* Collapse toggle */}
+// ── Sidebar — exported component ───────────────────────────────────────────────
+
+export function Sidebar({
+  mobileOpen,
+  onMobileClose,
+}: {
+  mobileOpen?: boolean;
+  onMobileClose?: () => void;
+}) {
+  const pathname = usePathname();
+  const { isCollapsed, toggle, setCollapsed } = useSidebar();
+  const sidebarRef = useRef<HTMLElement>(null);
+
+  // Keyboard shortcut: [ to toggle sidebar
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      // Don't fire when typing in an input
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        (e.target as HTMLElement).isContentEditable
+      ) {
+        return;
+      }
+      if (e.key === '[' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        toggle();
+      }
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [toggle]);
+
+  // Close mobile drawer on route change
+  useEffect(() => {
+    onMobileClose?.();
+  }, [pathname, onMobileClose]);
+
+  return (
+    <>
+      {/* ── Desktop sidebar ── */}
+      <motion.aside
+        ref={sidebarRef}
+        aria-label="Sidebar navigation"
+        data-collapsed={isCollapsed}
+        initial={false}
+        animate={{ width: isCollapsed ? COLLAPSED_WIDTH : EXPANDED_WIDTH }}
+        transition={{ type: 'spring', damping: 30, stiffness: 300 }}
+        className={cn(
+          'hidden lg:flex flex-col h-screen shrink-0 overflow-hidden',
+          'bg-[var(--sidebar-bg)] border-r border-[var(--sidebar-border)]',
+          'relative z-20',
+        )}
+      >
+        <SidebarContent isCollapsed={isCollapsed} pathname={pathname} />
+
+        {/* Collapse toggle button — sits on the right edge */}
         <button
           onClick={toggle}
-          aria-label={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          className={[
-            'mt-3 flex w-full items-center justify-center gap-2 rounded-lg border border-white/[0.07]',
-            'py-1.5 text-xs text-[#555c66] transition-colors hover:bg-[#1a1e25] hover:text-[#8c939e]',
-          ].join(' ')}
-        >
-          {isCollapsed ? (
-            <ChevronRight size={14} aria-hidden="true" />
-          ) : (
-            <>
-              <ChevronLeft size={14} aria-hidden="true" />
-              <span>Collapse</span>
-            </>
+          aria-label={isCollapsed ? 'Expand sidebar ([)' : 'Collapse sidebar ([)'}
+          title={isCollapsed ? 'Expand sidebar ([)' : 'Collapse sidebar ([)'}
+          className={cn(
+            'absolute -right-3 top-[3.5rem] z-30 flex h-6 w-6 items-center justify-center',
+            'rounded-full border border-[var(--sidebar-border)] bg-[var(--sidebar-bg)]',
+            'text-[var(--sidebar-text)] shadow-sm transition-colors',
+            'hover:bg-[var(--sidebar-item-hover)] hover:text-foreground',
           )}
+        >
+          <motion.svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            animate={{ rotate: isCollapsed ? 180 : 0 }}
+            transition={{ duration: 0.2 }}
+            aria-hidden="true"
+          >
+            <path d="m15 18-6-6 6-6" />
+          </motion.svg>
         </button>
-      </div>
-    </aside>
+      </motion.aside>
+
+      {/* ── Mobile off-canvas drawer ── */}
+      <MobileDrawer isOpen={!!mobileOpen} onClose={onMobileClose ?? (() => {})}>
+        <SidebarContent isCollapsed={false} pathname={pathname} />
+      </MobileDrawer>
+    </>
   );
 }

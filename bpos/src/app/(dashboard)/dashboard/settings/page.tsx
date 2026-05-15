@@ -1,219 +1,161 @@
 'use client';
 
 import * as React from 'react';
-import { UserPlus, Bell, Layers } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
-import { UserTable } from '@/components/modules/settings/user-table';
-import { InviteUserDialog } from '@/components/modules/settings/invite-user-dialog';
-import { ThresholdForm } from '@/components/modules/settings/threshold-form';
-import { PropertyGroupManager } from '@/components/modules/settings/property-group-manager';
-import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import {
-  generateSettingsUsers,
-  generateAlertThresholds,
-  generatePropertyGroups,
-  generateProperties,
-  type SettingsUser,
-} from '@/lib/seed-data';
+  Settings,
+  Users,
+  Building2,
+  Bell,
+  Plug,
+} from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { GeneralSettings } from '@/components/settings/general-settings';
+import { UsersSettings } from '@/components/settings/users-settings';
+import { PropertiesSettings } from '@/components/settings/properties-settings';
+import { AlertsSettings } from '@/components/settings/alerts-settings';
+import { IntegrationsSettings } from '@/components/settings/integrations-settings';
 
-// ── Page ──────────────────────────────────────────────────────────────────────
+// ── Nav config ─────────────────────────────────────────────────────────────────
+
+type SectionId = 'general' | 'users' | 'properties' | 'alerts' | 'integrations';
+
+const NAV_ITEMS: {
+  id: SectionId;
+  label: string;
+  icon: React.ElementType;
+  description: string;
+}[] = [
+  {
+    id: 'general',
+    label: 'General',
+    icon: Settings,
+    description: 'Organization, timezone, currency',
+  },
+  {
+    id: 'users',
+    label: 'Users & Roles',
+    icon: Users,
+    description: 'Team members, invites, permissions',
+  },
+  {
+    id: 'properties',
+    label: 'Properties',
+    icon: Building2,
+    description: 'Property groups and access',
+  },
+  {
+    id: 'alerts',
+    label: 'Alerts',
+    icon: Bell,
+    description: 'Threshold configuration',
+  },
+  {
+    id: 'integrations',
+    label: 'Integrations',
+    icon: Plug,
+    description: 'Connected services',
+  },
+];
+
+// ── Section panels ─────────────────────────────────────────────────────────────
+
+function SectionPanel({ sectionId }: { sectionId: SectionId }) {
+  switch (sectionId) {
+    case 'general':
+      return <GeneralSettings />;
+    case 'users':
+      return <UsersSettings />;
+    case 'properties':
+      return <PropertiesSettings />;
+    case 'alerts':
+      return <AlertsSettings />;
+    case 'integrations':
+      return <IntegrationsSettings />;
+  }
+}
+
+// ── Page ───────────────────────────────────────────────────────────────────────
 
 export default function SettingsPage() {
-  // ── Data ──────────────────────────────────────────────────────────────────
-  const allProperties = React.useMemo(() => generateProperties(), []);
-  const [users, setUsers] = React.useState<SettingsUser[]>(() => generateSettingsUsers());
-  const thresholds = React.useMemo(() => generateAlertThresholds(), []);
-  const propertyGroups = React.useMemo(() => generatePropertyGroups(), []);
+  const [activeSection, setActiveSection] = React.useState<SectionId>('general');
 
-  // ── Invite / Edit dialog ──────────────────────────────────────────────────
-  const [inviteOpen, setInviteOpen] = React.useState(false);
-  const [editTarget, setEditTarget] = React.useState<SettingsUser | null>(null);
-
-  function handleInviteUser() {
-    setEditTarget(null);
-    setInviteOpen(true);
-  }
-
-  function handleEditUser(user: SettingsUser) {
-    setEditTarget(user);
-    setInviteOpen(true);
-  }
-
-  function handleUserSubmit(values: {
-    firstName: string;
-    lastName: string;
-    email: string;
-    role: SettingsUser['role'];
-    propertyIds: number[];
-  }) {
-    if (editTarget) {
-      setUsers((prev) =>
-        prev.map((u) =>
-          u.id === editTarget.id
-            ? { ...u, ...values }
-            : u
-        )
-      );
-    } else {
-      const newId = Math.max(0, ...users.map((u) => u.id)) + 1;
-      setUsers((prev) => [
-        ...prev,
-        {
-          id: newId,
-          ...values,
-          status: 'INVITED',
-          lastLogin: null,
-        },
-      ]);
-    }
-  }
-
-  // ── Disable confirmation ──────────────────────────────────────────────────
-  const [disableTarget, setDisableTarget] = React.useState<SettingsUser | null>(null);
-
-  function handleDisableUser(user: SettingsUser) {
-    setDisableTarget(user);
-  }
-
-  function confirmDisable() {
-    if (!disableTarget) return;
-    setUsers((prev) =>
-      prev.map((u) =>
-        u.id === disableTarget.id ? { ...u, status: 'DISABLED' } : u
-      )
-    );
-    setDisableTarget(null);
-  }
-
-  // ── Delete confirmation ───────────────────────────────────────────────────
-  const [deleteTarget, setDeleteTarget] = React.useState<SettingsUser | null>(null);
-
-  function handleDeleteUser(user: SettingsUser) {
-    setDeleteTarget(user);
-  }
-
-  function confirmDelete() {
-    if (!deleteTarget) return;
-    setUsers((prev) => prev.filter((u) => u.id !== deleteTarget.id));
-    setDeleteTarget(null);
-  }
+  const activeItem = NAV_ITEMS.find((item) => item.id === activeSection)!;
 
   return (
     <div className="space-y-6">
-      {/* ── Page header ──────────────────────────────────────────────────── */}
+      {/* ── Page Header ───────────────────────────────────────────────────────── */}
       <div>
-        <h1 className="font-display text-2xl font-semibold text-[#e8eaed]">
+        <h1 className="font-display text-2xl font-semibold text-[var(--foreground)]">
           Settings
         </h1>
-        <p className="mt-0.5 text-sm text-[#8c939e]">
-          Manage users, alert thresholds, and property groups
+        <p className="mt-0.5 text-sm text-[var(--muted-foreground)]">
+          Manage your organization, users, alerts, and integrations
         </p>
       </div>
 
-      {/* ── Tabs ─────────────────────────────────────────────────────────── */}
-      <Tabs defaultValue="users" className="space-y-6">
-        <TabsList className="w-full sm:w-auto">
-          <TabsTrigger value="users" className="gap-2">
-            <UserPlus className="h-4 w-4" aria-hidden="true" />
-            Users
-          </TabsTrigger>
-          <TabsTrigger value="thresholds" className="gap-2">
-            <Bell className="h-4 w-4" aria-hidden="true" />
-            Alert Thresholds
-          </TabsTrigger>
-          <TabsTrigger value="groups" className="gap-2">
-            <Layers className="h-4 w-4" aria-hidden="true" />
-            Property Groups
-          </TabsTrigger>
-        </TabsList>
+      {/* ── Two-column layout: sub-nav + content panel ────────────────────────── */}
+      <div className="flex flex-col gap-6 lg:flex-row lg:gap-8">
+        {/* ── Left sub-navigation ─────────────────────────────────────────────── */}
+        <nav
+          className="flex shrink-0 flex-row gap-1 overflow-x-auto pb-1 lg:w-56 lg:flex-col lg:overflow-visible lg:pb-0"
+          aria-label="Settings sections"
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeSection === item.id;
 
-        {/* ── Tab: Users ─────────────────────────────────────────────────── */}
-        <TabsContent value="users" className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="text-base font-semibold text-[#e8eaed]">Team Members</h2>
-              <p className="text-sm text-[#8c939e]">
-                {users.filter((u) => u.status === 'ACTIVE').length} active,{' '}
-                {users.filter((u) => u.status === 'INVITED').length} pending invite
-              </p>
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveSection(item.id)}
+                aria-current={isActive ? 'page' : undefined}
+                className={cn(
+                  'flex items-center gap-3 rounded-lg px-3 py-2.5 text-left text-sm transition-all',
+                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] focus-visible:ring-offset-1',
+                  // Mobile: horizontal compact
+                  'whitespace-nowrap lg:w-full',
+                  isActive
+                    ? 'border-l-2 border-l-[var(--primary)] bg-[var(--accent)] text-[var(--accent-foreground)] font-medium lg:border-l-2'
+                    : 'border-l-2 border-l-transparent text-[var(--muted-foreground)] hover:bg-[var(--secondary)] hover:text-[var(--foreground)]'
+                )}
+              >
+                <Icon
+                  className={cn(
+                    'h-4 w-4 shrink-0',
+                    isActive ? 'text-[var(--primary)]' : 'text-[var(--muted-foreground)]'
+                  )}
+                  aria-hidden="true"
+                />
+                <span className="hidden lg:block">{item.label}</span>
+                {/* Mobile: show label inline */}
+                <span className="lg:hidden">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* ── Right content panel ──────────────────────────────────────────────── */}
+        <div className="flex-1 min-w-0">
+          {/* Section breadcrumb */}
+          <div className="mb-5 pb-4 border-b border-[var(--border)]">
+            <div className="flex items-center gap-2">
+              <activeItem.icon className="h-4 w-4 text-[var(--primary)]" aria-hidden="true" />
+              <h2 className="text-base font-semibold text-[var(--foreground)]">
+                {activeItem.label}
+              </h2>
             </div>
-            <Button onClick={handleInviteUser} size="sm" className="gap-2 self-start sm:self-auto">
-              <UserPlus className="h-4 w-4" />
-              Invite User
-            </Button>
-          </div>
-
-          <UserTable
-            users={users}
-            onEdit={handleEditUser}
-            onDisable={handleDisableUser}
-            onDelete={handleDeleteUser}
-          />
-        </TabsContent>
-
-        {/* ── Tab: Alert Thresholds ───────────────────────────────────────── */}
-        <TabsContent value="thresholds" className="space-y-4">
-          <div>
-            <h2 className="text-base font-semibold text-[#e8eaed]">Alert Thresholds</h2>
-            <p className="text-sm text-[#8c939e]">
-              Configure when the system surfaces warnings and alerts across your portfolio
+            <p className="mt-0.5 text-xs text-[var(--muted-foreground)]">
+              {activeItem.description}
             </p>
           </div>
-          <ThresholdForm initialValues={thresholds} />
-        </TabsContent>
 
-        {/* ── Tab: Property Groups ────────────────────────────────────────── */}
-        <TabsContent value="groups" className="space-y-4">
-          <div>
-            <h2 className="text-base font-semibold text-[#e8eaed]">Property Groups</h2>
-            <p className="text-sm text-[#8c939e]">
-              Organize properties into groups for reporting, filtering, and user access control
-            </p>
+          {/* Animated section switcher */}
+          <div key={activeSection}>
+            <SectionPanel sectionId={activeSection} />
           </div>
-          <PropertyGroupManager
-            groups={propertyGroups}
-            properties={allProperties}
-          />
-        </TabsContent>
-      </Tabs>
-
-      {/* ── Dialogs ───────────────────────────────────────────────────────── */}
-      <InviteUserDialog
-        open={inviteOpen}
-        onOpenChange={setInviteOpen}
-        editUser={editTarget}
-        properties={allProperties}
-        onSubmit={handleUserSubmit}
-      />
-
-      <ConfirmDialog
-        open={Boolean(disableTarget)}
-        onOpenChange={(open) => { if (!open) setDisableTarget(null); }}
-        title="Disable User"
-        description={
-          disableTarget
-            ? `Disable access for ${disableTarget.firstName} ${disableTarget.lastName}? They will no longer be able to log in. You can re-enable them later.`
-            : ''
-        }
-        confirmLabel="Disable User"
-        variant="destructive"
-        onConfirm={confirmDisable}
-      />
-
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}
-        title="Delete User"
-        description={
-          deleteTarget
-            ? `Permanently delete ${deleteTarget.firstName} ${deleteTarget.lastName}'s account? This cannot be undone and all their activity history will be removed.`
-            : ''
-        }
-        confirmLabel="Delete User"
-        variant="destructive"
-        onConfirm={confirmDelete}
-      />
+        </div>
+      </div>
     </div>
   );
 }

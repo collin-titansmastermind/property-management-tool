@@ -1,113 +1,233 @@
 @import "tailwindcss";
 
+/* ─────────────────────────────────────────────────────────────────────────────
+   BPOS Design System — globals.css
+   Tailwind CSS 4 @theme inline consumes CSS custom properties at build time.
+   Runtime variables in :root / .dark drive actual rendering.
+───────────────────────────────────────────────────────────────────────────── */
+
 @theme inline {
-  /* ── Fonts ─────────────────────────────────────────────── */
-  --font-sans: var(--font-dm-sans);
-  --font-mono: var(--font-dm-mono);
-  --font-display: var(--font-playfair);
+  /* ── Fonts ─────────────────────────────────────────────────────────────── */
+  --font-sans:    var(--font-inter);
+  --font-mono:    var(--font-ibm-plex-mono);
 
-  /* ── Background scale ───────────────────────────────────── */
-  --color-bg:   #0d0f12;
-  --color-bg-2: #13161b;
-  --color-bg-3: #1a1e25;
-  --color-bg-4: #22272f;
+  /* ── shadcn/ui semantic tokens (consumed by Tailwind utilities) ─────────── */
+  --color-background:         var(--background);
+  --color-foreground:         var(--foreground);
+  --color-card:               var(--card);
+  --color-card-foreground:    var(--card-foreground);
+  --color-popover:            var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary:            var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary:          var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted:              var(--muted);
+  --color-muted-foreground:   var(--muted-foreground);
+  --color-accent:             var(--accent);
+  --color-accent-foreground:  var(--accent-foreground);
+  --color-destructive:        var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border:             var(--border);
+  --color-input:              var(--input);
+  --color-ring:               var(--ring);
 
-  /* ── Border ─────────────────────────────────────────────── */
-  --color-border:       rgba(255, 255, 255, 0.07);
-  --color-border-strong: rgba(255, 255, 255, 0.12);
+  /* ── Chart palette ──────────────────────────────────────────────────────── */
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
 
-  /* ── Text ───────────────────────────────────────────────── */
-  --color-text:         #e8eaed;
-  --color-text-secondary: #8c939e;
-  --color-text-muted:   #555c66;
+  /* ── Indigo primary scale ───────────────────────────────────────────────── */
+  --color-indigo-50:  #eef2ff;
+  --color-indigo-100: #e0e7ff;
+  --color-indigo-200: #c7d2fe;
+  --color-indigo-300: #a5b4fc;
+  --color-indigo-400: #818cf8;
+  --color-indigo-500: #6366f1;
+  --color-indigo-600: #4f46e5;
+  --color-indigo-700: #4338ca;
+  --color-indigo-800: #3730a3;
+  --color-indigo-900: #312e81;
 
-  /* ── Accent / Brand ─────────────────────────────────────── */
-  --color-accent:       #3d7fff;
-  --color-accent-hover: #1a5ce8;
+  /* ── Zinc neutral scale ─────────────────────────────────────────────────── */
+  --color-neutral-0:   #ffffff;
+  --color-neutral-50:  #fafafa;
+  --color-neutral-100: #f4f4f5;
+  --color-neutral-200: #e4e4e7;
+  --color-neutral-300: #d4d4d8;
+  --color-neutral-400: #a1a1aa;
+  --color-neutral-500: #71717a;
+  --color-neutral-600: #52525b;
+  --color-neutral-700: #3f3f46;
+  --color-neutral-800: #27272a;
+  --color-neutral-900: #18181b;
+  --color-neutral-950: #09090b;
 
-  /* ── Semantic colors ────────────────────────────────────── */
-  --color-success: #22c97a;
-  --color-warning: #f5a623;
-  --color-danger:  #e8504a;
-  --color-purple:  #9b7aff;
-  --color-teal:    #2ec4b6;
+  /* ── Semantic colors ────────────────────────────────────────────────────── */
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-danger:  var(--danger);
+  --color-info:    var(--info);
 
-  /* ── shadcn/ui CSS variable mapping ─────────────────────── */
-  --color-background:  #0d0f12;
-  --color-foreground:  #e8eaed;
+  /* ── Deal phase colors ──────────────────────────────────────────────────── */
+  --color-phase-screening:    #8b5cf6;
+  --color-phase-underwriting: #f59e0b;
+  --color-phase-diligence:    #3b82f6;
+  --color-phase-onboarding:   #22c55e;
 
-  --color-card:            #13161b;
-  --color-card-foreground: #e8eaed;
-
-  --color-popover:            #1a1e25;
-  --color-popover-foreground: #e8eaed;
-
-  --color-primary:            #3d7fff;
-  --color-primary-foreground: #ffffff;
-
-  --color-secondary:            #22272f;
-  --color-secondary-foreground: #8c939e;
-
-  --color-muted:            #1a1e25;
-  --color-muted-foreground: #555c66;
-
-  --color-accent-ui:            #22272f;
-  --color-accent-ui-foreground: #e8eaed;
-
-  --color-destructive:            #e8504a;
-  --color-destructive-foreground: #ffffff;
-
-  --color-border-ui: rgba(255, 255, 255, 0.07);
-  --color-input:     #1a1e25;
-  --color-ring:      #3d7fff;
-
-  /* ── Recharts palette ───────────────────────────────────── */
-  --color-chart-1: #3d7fff;
-  --color-chart-2: #22c97a;
-  --color-chart-3: #f5a623;
-  --color-chart-4: #9b7aff;
-  --color-chart-5: #2ec4b6;
-
-  /* ── Radius ─────────────────────────────────────────────── */
+  /* ── Border radius tokens ───────────────────────────────────────────────── */
   --radius:    0.5rem;
   --radius-sm: 0.375rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.75rem;
   --radius-xl: 1rem;
+
+  /* ── Shadow tokens ──────────────────────────────────────────────────────── */
+  --shadow-xs: var(--shadow-xs-val);
+  --shadow-sm: var(--shadow-sm-val);
+  --shadow-md: var(--shadow-md-val);
+  --shadow-lg: var(--shadow-lg-val);
 }
 
-/* ── CSS Custom Properties (runtime) ─────────────────────────── */
+/* ─────────────────────────────────────────────────────────────────────────────
+   LIGHT THEME — :root
+───────────────────────────────────────────────────────────────────────────── */
+
 :root {
-  --background:  #0d0f12;
-  --foreground:  #e8eaed;
-  --card:        #13161b;
-  --card-foreground: #e8eaed;
-  --popover:     #1a1e25;
-  --popover-foreground: #e8eaed;
-  --primary:     #3d7fff;
-  --primary-foreground: #ffffff;
-  --secondary:   #22272f;
-  --secondary-foreground: #8c939e;
-  --muted:       #1a1e25;
-  --muted-foreground: #555c66;
-  --accent:      #22272f;
-  --accent-foreground: #e8eaed;
-  --destructive: #e8504a;
-  --destructive-foreground: #ffffff;
-  --border:      rgba(255, 255, 255, 0.07);
-  --input:       #1a1e25;
-  --ring:        #3d7fff;
-  --radius:      0.5rem;
+  color-scheme: light;
 
-  /* chart */
-  --chart-1: #3d7fff;
-  --chart-2: #22c97a;
-  --chart-3: #f5a623;
-  --chart-4: #9b7aff;
-  --chart-5: #2ec4b6;
+  /* ── shadcn/ui semantic variables ───────────────────────────────────────── */
+  --background:         #f8fafc;
+  --foreground:         #0f172a;
+
+  --card:               #ffffff;
+  --card-foreground:    #0f172a;
+
+  --popover:            #ffffff;
+  --popover-foreground: #0f172a;
+
+  --primary:            #6366f1;
+  --primary-foreground: #ffffff;
+
+  --secondary:          #f1f5f9;
+  --secondary-foreground: #475569;
+
+  --muted:              #f1f5f9;
+  --muted-foreground:   #94a3b8;
+
+  --accent:             #eef2ff;
+  --accent-foreground:  #4338ca;
+
+  --destructive:        #ef4444;
+  --destructive-foreground: #ffffff;
+
+  --border:             #e2e8f0;
+  --input:              #f1f5f9;
+  --ring:               #6366f1;
+
+  /* ── Chart palette ──────────────────────────────────────────────────────── */
+  --chart-1: #6366f1;
+  --chart-2: #10b981;
+  --chart-3: #f59e0b;
+  --chart-4: #f43f5e;
+  --chart-5: #06b6d4;
+  --chart-6: #8b5cf6;
+
+  /* ── Semantic status ────────────────────────────────────────────────────── */
+  --success: #22c55e;
+  --warning: #f59e0b;
+  --danger:  #ef4444;
+  --info:    #3b82f6;
+
+  /* ── Shadows (light) ────────────────────────────────────────────────────── */
+  --shadow-xs-val: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --shadow-sm-val: 0 1px 3px 0 rgb(0 0 0 / 0.1), 0 1px 2px -1px rgb(0 0 0 / 0.1);
+  --shadow-md-val: 0 4px 6px -1px rgb(0 0 0 / 0.1), 0 2px 4px -2px rgb(0 0 0 / 0.1);
+  --shadow-lg-val: 0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1);
+
+  /* ── Sidebar-specific ───────────────────────────────────────────────────── */
+  --sidebar-bg:           #ffffff;
+  --sidebar-border:       #e2e8f0;
+  --sidebar-item-hover:   #f8fafc;
+  --sidebar-item-active:  #eef2ff;
+  --sidebar-text:         #64748b;
+  --sidebar-text-active:  #1e1b4b;
+  --sidebar-heading:      #94a3b8;
 }
 
-/* ── Base styles ──────────────────────────────────────────────── */
+/* ─────────────────────────────────────────────────────────────────────────────
+   DARK THEME — .dark
+───────────────────────────────────────────────────────────────────────────── */
+
+.dark {
+  color-scheme: dark;
+
+  /* ── shadcn/ui semantic variables ───────────────────────────────────────── */
+  --background:         #09090b;
+  --foreground:         #fafafa;
+
+  --card:               #18181b;
+  --card-foreground:    #fafafa;
+
+  --popover:            #18181b;
+  --popover-foreground: #fafafa;
+
+  --primary:            #818cf8;
+  --primary-foreground: #1e1b4b;
+
+  --secondary:          #27272a;
+  --secondary-foreground: #a1a1aa;
+
+  --muted:              #27272a;
+  --muted-foreground:   #71717a;
+
+  --accent:             #27272a;
+  --accent-foreground:  #c7d2fe;
+
+  --destructive:        #f87171;
+  --destructive-foreground: #450a0a;
+
+  --border:             #27272a;
+  --input:              #27272a;
+  --ring:               #818cf8;
+
+  /* ── Chart palette ──────────────────────────────────────────────────────── */
+  --chart-1: #818cf8;
+  --chart-2: #34d399;
+  --chart-3: #fbbf24;
+  --chart-4: #fb7185;
+  --chart-5: #22d3ee;
+  --chart-6: #a78bfa;
+
+  /* ── Semantic status ────────────────────────────────────────────────────── */
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --danger:  #f87171;
+  --info:    #60a5fa;
+
+  /* ── Shadows (dark — use inset glow, not drop shadows) ─────────────────── */
+  --shadow-xs-val: 0 1px 2px 0 rgb(0 0 0 / 0.4);
+  --shadow-sm-val: 0 1px 3px 0 rgb(0 0 0 / 0.5), 0 1px 2px -1px rgb(0 0 0 / 0.5);
+  --shadow-md-val: 0 4px 6px -1px rgb(0 0 0 / 0.5), 0 2px 4px -2px rgb(0 0 0 / 0.5);
+  --shadow-lg-val: 0 10px 15px -3px rgb(0 0 0 / 0.6), 0 4px 6px -4px rgb(0 0 0 / 0.5);
+
+  /* ── Sidebar-specific ───────────────────────────────────────────────────── */
+  --sidebar-bg:           #18181b;
+  --sidebar-border:       #27272a;
+  --sidebar-item-hover:   #27272a;
+  --sidebar-item-active:  #312e81;
+  --sidebar-text:         #71717a;
+  --sidebar-text-active:  #e0e7ff;
+  --sidebar-heading:      #52525b;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   BASE STYLES
+───────────────────────────────────────────────────────────────────────────── */
+
 *,
 *::before,
 *::after {
@@ -130,7 +250,10 @@ body {
   min-height: 100dvh;
 }
 
-/* ── Custom scrollbar ─────────────────────────────────────────── */
+/* ─────────────────────────────────────────────────────────────────────────────
+   CUSTOM SCROLLBARS
+───────────────────────────────────────────────────────────────────────────── */
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -140,22 +263,72 @@ body {
   background: transparent;
 }
 
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+:root ::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
   border-radius: 3px;
 }
 
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
+:root ::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
 }
 
-* {
+.dark ::-webkit-scrollbar-thumb {
+  background: #3f3f46;
+  border-radius: 3px;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
+}
+
+:root * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.12) transparent;
+  scrollbar-color: #cbd5e1 transparent;
 }
 
-/* ── Focus ring ───────────────────────────────────────────────── */
+.dark * {
+  scrollbar-width: thin;
+  scrollbar-color: #3f3f46 transparent;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   FOCUS-VISIBLE RING
+───────────────────────────────────────────────────────────────────────────── */
+
 :focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   UTILITY CLASSES
+───────────────────────────────────────────────────────────────────────────── */
+
+/* Tabular figures for financial data */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   SKELETON SHIMMER ANIMATION
+───────────────────────────────────────────────────────────────────────────── */
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--muted) 25%,
+    color-mix(in srgb, var(--muted) 60%, var(--muted-foreground) 40%) 50%,
+    var(--muted) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.6s ease-in-out infinite;
 }

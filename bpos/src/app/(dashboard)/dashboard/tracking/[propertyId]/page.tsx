@@ -2,196 +2,164 @@
 
 import * as React from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import {
-  ChevronLeft,
-  DollarSign,
-  TrendingUp,
-  BarChart3,
-  Home,
-  CreditCard,
-  AlertTriangle,
-} from 'lucide-react';
-import { KpiCard } from '@/components/shared/kpi-card';
-import { StatusBadge } from '@/components/shared/status-badge';
-import { BudgetActualsTable } from '@/components/modules/tracking/budget-actuals-table';
-import { AlertPanel } from '@/components/modules/tracking/alert-panel';
-import { VarianceBars, type VarianceBarsDataPoint } from '@/components/charts/variance-bars';
-import { NoiTrendChart } from '@/components/charts/noi-trend-chart';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { ChevronLeft } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
+import { cn } from '@/lib/utils';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { PropertyHeader } from '@/components/portfolio/property-header';
+import { OverviewTab } from '@/components/portfolio/overview-tab';
+import { FinancialsTab } from '@/components/portfolio/financials-tab';
+import { PlanTab } from '@/components/portfolio/plan-tab';
+import { CapExTab } from '@/components/portfolio/capex-tab';
 import {
   generateProperties,
-  generateTrackingData,
+  generateFinancialSnapshots,
+  generateOccupancySnapshots,
   generateAlerts,
-  generateNoiHistory,
 } from '@/lib/seed-data';
+import type { PropertyStatus } from '@/components/portfolio/property-card';
+import { derivePropertyStatus } from '@/lib/format';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
+// ── Tab animation wrapper ────────────────────────────────────────────────────
 
-function fmtCurrency(n: number): string {
-  const abs = Math.abs(n);
-  const sign = n < 0 ? '-' : '';
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(0)}K`;
-  return `${sign}$${abs.toLocaleString()}`;
+function TabPane({ children }: { children: React.ReactNode }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, y: -4 }}
+      transition={{ duration: 0.2, ease: 'easeOut' }}
+    >
+      {children}
+    </motion.div>
+  );
 }
 
-// ── Page ─────────────────────────────────────────────────────────────────────
+// ── Page ──────────────────────────────────────────────────────────────────────
 
-export default function TrackingDetailPage() {
+export default function PropertyDetailPage() {
   const params = useParams();
   const router = useRouter();
   const propertyId = Number(params.propertyId);
 
+  const [activeTab, setActiveTab] = React.useState('overview');
+
   const properties = React.useMemo(() => generateProperties(), []);
-  const property = properties.find((p) => p.id === propertyId) ?? properties[0];
+  const property = React.useMemo(
+    () => properties.find((p) => p.id === propertyId) ?? properties[0],
+    [properties, propertyId]
+  );
 
-  const trackingItems = React.useMemo(
-    () => generateTrackingData(property.id),
+  const snapshots = React.useMemo(
+    () => generateFinancialSnapshots(property.id, 12),
     [property.id]
   );
 
-  const alerts = React.useMemo(
-    () => generateAlerts().filter((a) => a.propertyId === property.id),
+  const occSnaps = React.useMemo(
+    () => generateOccupancySnapshots(property.id, 12),
     [property.id]
   );
 
-  const noiHistory = React.useMemo(
-    () => generateNoiHistory(property.id, 12),
-    [property.id]
-  );
+  const allAlerts = React.useMemo(() => generateAlerts(), []);
 
-  // Compute KPIs from tracking data
-  const incomeItems = trackingItems.filter((i) => i.section === 'income');
-  const expenseItems = trackingItems.filter((i) => i.section === 'expense');
-  const ytdIncome = incomeItems.reduce((s, i) => s + i.ytdActual, 0);
-  const ytdExpenses = expenseItems.reduce((s, i) => s + i.ytdActual, 0);
-  const ytdNoi = ytdIncome - ytdExpenses;
-  const budgetNoi =
-    incomeItems.reduce((s, i) => s + i.ytdBudget, 0) -
-    expenseItems.reduce((s, i) => s + i.ytdBudget, 0);
-  const noiVariance = ytdNoi - budgetNoi;
+  const latest = snapshots[snapshots.length - 1];
+  const latestOcc = occSnaps[occSnaps.length - 1];
 
-  // Build variance bars data (top 6 by absolute variance)
-  const varianceBarsData: VarianceBarsDataPoint[] = trackingItems
-    .filter((i) => Math.abs(i.varianceDollar) > 0)
-    .sort((a, b) => Math.abs(b.varianceDollar) - Math.abs(a.varianceDollar))
-    .slice(0, 6)
-    .map((i) => ({
-      label: i.category,
-      variance: i.varianceDollar,
-      variancePct: i.variancePct,
-    }));
+  const monthlyNoi = latest?.noi ?? 0;
+  const occupancyPct = latestOcc?.occupancyRate ?? 0;
 
-  // NOI trend data
-  const noiTrendData = noiHistory.map((h) => ({
-    month: h.month.slice(5), // "MM"
-    noi: h.noi,
-    budget: h.budget,
-  }));
-
-  const statusStr = alerts.length > 0
-    ? (alerts.some((a) => a.severity === 'HIGH') ? 'OVERDUE' : 'WATCH')
-    : 'ACTIVE';
+  const propertyAlerts = allAlerts.filter((a) => a.propertyId === property.id);
+  const hasHighAlert = propertyAlerts.some((a) => a.severity === 'HIGH');
+  const status = derivePropertyStatus(occupancyPct, hasHighAlert);
 
   return (
-    <div className="flex h-[calc(100vh-57px)] overflow-hidden">
-      {/* ── Main content ────────────────────────────────────────────────── */}
-      <div className="flex-1 overflow-auto min-w-0">
-        <div className="max-w-6xl mx-auto px-6 py-6 space-y-6">
-          {/* Header */}
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0 flex-1">
-              <button
-                onClick={() => router.push('/dashboard/tracking')}
-                className="flex items-center gap-1 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors mb-2"
-              >
-                <ChevronLeft className="h-3.5 w-3.5" />
-                Portfolio Tracking
-              </button>
-              <h1 className="font-display text-xl font-semibold text-[var(--foreground)] truncate">
-                {property.name}
-              </h1>
-              <p className="text-sm text-[var(--muted-foreground)] mt-0.5">
-                {property.address}, {property.city}, {property.state} &middot; {property.totalUnits} units
-              </p>
-            </div>
-            <StatusBadge status={statusStr} />
-          </div>
+    <div className="flex-1 overflow-auto">
+      <div className="max-w-5xl mx-auto px-6 py-6 space-y-6">
+        {/* Back navigation */}
+        <button
+          onClick={() => router.push('/dashboard/tracking')}
+          className="flex items-center gap-1 text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+          Portfolio
+        </button>
 
-          {/* KPI cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <KpiCard
-              title="YTD NOI"
-              value={fmtCurrency(ytdNoi)}
-              icon={DollarSign}
-              variant={ytdNoi >= 0 ? 'success' : 'danger'}
-              subtitle="Year-to-date"
-            />
-            <KpiCard
-              title="YTD Revenue"
-              value={fmtCurrency(ytdIncome)}
-              icon={TrendingUp}
-              subtitle="Total income"
-            />
-            <KpiCard
-              title="YTD Expenses"
-              value={fmtCurrency(ytdExpenses)}
-              icon={CreditCard}
-              subtitle="Total expenses"
-              variant={ytdExpenses > incomeItems.reduce((s, i) => s + i.ytdBudget, 0) ? 'warning' : 'default'}
-            />
-            <KpiCard
-              title="NOI vs Budget"
-              value={noiVariance >= 0 ? `+${fmtCurrency(noiVariance)}` : fmtCurrency(noiVariance)}
-              icon={BarChart3}
-              variant={noiVariance >= 0 ? 'success' : 'danger'}
-              subtitle={`${noiVariance >= 0 ? 'Favorable' : 'Unfavorable'} variance`}
-            />
-          </div>
-
-          {/* Budget vs Actuals table */}
-          <div>
-            <h2 className="text-sm font-semibold text-[var(--foreground)] mb-3">
-              Budget vs Actuals
-            </h2>
-            <BudgetActualsTable items={trackingItems} />
-          </div>
-
-          {/* Charts row */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base">Top Variances</CardTitle>
-                <p className="text-xs text-[var(--muted-foreground)]">
-                  YTD actual vs budget by line item
-                </p>
-              </CardHeader>
-              <CardContent>
-                <VarianceBars data={varianceBarsData} height={260} />
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className="pb-3">
-                <CardTitle className="text-base">NOI Trend</CardTitle>
-                <p className="text-xs text-[var(--muted-foreground)]">
-                  12-month actual vs budget
-                </p>
-              </CardHeader>
-              <CardContent>
-                <NoiTrendChart data={noiTrendData} height={260} />
-              </CardContent>
-            </Card>
-          </div>
-        </div>
-      </div>
-
-      {/* ── Alert side panel ────────────────────────────────────────────── */}
-      <div className="w-[280px] shrink-0 border-l border-[var(--border)] flex flex-col overflow-hidden">
-        <AlertPanel
-          alerts={generateAlerts()}
-          className="flex-1"
+        {/* Persistent property header */}
+        <PropertyHeader
+          property={property}
+          occupancyPct={occupancyPct}
+          monthlyNoi={monthlyNoi}
+          status={status}
         />
+
+        {/* Divider */}
+        <div className="border-t border-[var(--border)]" />
+
+        {/* Tab navigation */}
+        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
+          <TabsList className="w-full justify-start gap-1 bg-transparent p-0 h-auto border-b border-[var(--border)] rounded-none">
+            {[
+              { value: 'overview', label: 'Overview' },
+              { value: 'financials', label: 'Financials' },
+              { value: 'business-plan', label: 'Business Plan' },
+              { value: 'capex', label: 'CapEx' },
+            ].map((tab) => (
+              <TabsTrigger
+                key={tab.value}
+                value={tab.value}
+                className={cn(
+                  'rounded-none border-b-2 border-transparent px-4 py-2.5 text-sm font-medium',
+                  'data-[state=active]:border-[var(--primary)] data-[state=active]:bg-transparent',
+                  'data-[state=active]:text-[var(--foreground)] data-[state=active]:shadow-none',
+                  'hover:text-[var(--foreground)] hover:bg-transparent',
+                  '-mb-px'
+                )}
+              >
+                {tab.label}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+
+          <TabsContent value="overview">
+            <AnimatePresence mode="wait">
+              {activeTab === 'overview' && (
+                <TabPane key="overview">
+                  <OverviewTab propertyId={property.id} />
+                </TabPane>
+              )}
+            </AnimatePresence>
+          </TabsContent>
+
+          <TabsContent value="financials">
+            <AnimatePresence mode="wait">
+              {activeTab === 'financials' && (
+                <TabPane key="financials">
+                  <FinancialsTab propertyId={property.id} />
+                </TabPane>
+              )}
+            </AnimatePresence>
+          </TabsContent>
+
+          <TabsContent value="business-plan">
+            <AnimatePresence mode="wait">
+              {activeTab === 'business-plan' && (
+                <TabPane key="business-plan">
+                  <PlanTab propertyId={property.id} />
+                </TabPane>
+              )}
+            </AnimatePresence>
+          </TabsContent>
+
+          <TabsContent value="capex">
+            <AnimatePresence mode="wait">
+              {activeTab === 'capex' && (
+                <TabPane key="capex">
+                  <CapExTab propertyId={property.id} />
+                </TabPane>
+              )}
+            </AnimatePresence>
+          </TabsContent>
+        </Tabs>
       </div>
     </div>
   );

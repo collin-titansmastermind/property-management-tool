@@ -1,238 +1,259 @@
 'use client';
 
 import * as React from 'react';
-import { useRouter } from 'next/navigation';
-import {
-  Activity,
-  DollarSign,
-  TrendingUp,
-  Building2,
-  AlertTriangle,
-  ChevronRight,
-  PanelRightOpen,
-  PanelRightClose,
-} from 'lucide-react';
-import { KpiCard } from '@/components/shared/kpi-card';
-import { DataTable, type ColumnDef } from '@/components/shared/data-table';
-import { StatusBadge } from '@/components/shared/status-badge';
-import { VarianceBadge } from '@/components/shared/variance-badge';
-import { AlertPanel } from '@/components/modules/tracking/alert-panel';
+import { Plus, Search, LayoutGrid, List, SlidersHorizontal } from 'lucide-react';
+import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
-  generatePortfolioTrackingRows,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import { PropertyCard, type PropertyCardData, type PropertyStatus } from '@/components/portfolio/property-card';
+import { PropertyListTable } from '@/components/portfolio/property-list-table';
+import {
+  generateProperties,
+  generateFinancialSnapshots,
+  generateOccupancySnapshots,
   generateAlerts,
-  type TrackingPropertyRow,
+  type Property,
 } from '@/lib/seed-data';
+import { derivePropertyStatus } from '@/lib/format';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
+// ── Types ─────────────────────────────────────────────────────────────────────
 
-function fmtCurrency(n: number): string {
-  const abs = Math.abs(n);
-  const sign = n < 0 ? '-' : '';
-  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(0)}K`;
-  return `${sign}$${abs.toLocaleString()}`;
+type ViewMode = 'cards' | 'table';
+type TypeFilter = 'all' | Property['type'];
+
+function buildCardData(properties: Property[]): PropertyCardData[] {
+  const allAlerts = generateAlerts();
+
+  return properties.map((property) => {
+    const snapshots = generateFinancialSnapshots(property.id, 12);
+    const occSnaps = generateOccupancySnapshots(property.id, 12);
+
+    const latest = snapshots[snapshots.length - 1];
+    const latestOcc = occSnaps[occSnaps.length - 1];
+
+    const monthlyNoi = latest?.noi ?? 0;
+    const occupancyPct = latestOcc?.occupancyRate ?? 0;
+
+    const propertyAlerts = allAlerts.filter((a) => a.propertyId === property.id);
+    const hasHighAlert = propertyAlerts.some((a) => a.severity === 'HIGH');
+    const status = derivePropertyStatus(occupancyPct, hasHighAlert);
+
+    // Use a deterministic "last updated" time based on property id
+    const lastUpdated = new Date(
+      Date.now() - ((property.id * 3600000 * 7) % (7 * 24 * 3600000))
+    ).toISOString();
+
+    return { property, occupancyPct, monthlyNoi, status, lastUpdated };
+  });
 }
 
-// ── Columns ─────────────────────────────────────────────────────────────────
+function filterData(
+  data: PropertyCardData[],
+  search: string,
+  typeFilter: TypeFilter
+): PropertyCardData[] {
+  const q = search.toLowerCase().trim();
+  return data.filter((d) => {
+    const matchesSearch =
+      !q ||
+      d.property.name.toLowerCase().includes(q) ||
+      d.property.address.toLowerCase().includes(q) ||
+      d.property.city.toLowerCase().includes(q) ||
+      d.property.state.toLowerCase().includes(q);
 
-const COLUMNS: ColumnDef<TrackingPropertyRow>[] = [
-  {
-    key: 'propertyName',
-    label: 'Property',
-    sortable: true,
-    render: (_, row) => (
-      <div>
-        <p className="text-sm font-medium text-[var(--foreground)]">{row.propertyName as string}</p>
-        <p className="text-xs text-[var(--muted-foreground)]">
-          {row.city as string}, {row.state as string}
-        </p>
-      </div>
-    ),
-  },
-  {
-    key: 'totalUnits',
-    label: 'Units',
-    sortable: true,
-    className: 'text-right',
-    render: (v) => (
-      <span className="tabular-nums font-mono text-sm">{v as number}</span>
-    ),
-  },
-  {
-    key: 'occupancyPct',
-    label: 'Occupancy',
-    sortable: true,
-    className: 'text-right',
-    render: (v) => (
-      <span className="tabular-nums font-mono text-sm">{(v as number).toFixed(1)}%</span>
-    ),
-  },
-  {
-    key: 'noi',
-    label: 'NOI',
-    sortable: true,
-    className: 'text-right',
-    render: (v) => (
-      <span className="tabular-nums font-mono text-sm">{fmtCurrency(v as number)}</span>
-    ),
-  },
-  {
-    key: 'budget',
-    label: 'Budget',
-    sortable: true,
-    className: 'text-right',
-    render: (v) => (
-      <span className="tabular-nums font-mono text-sm text-[var(--muted-foreground)]">
-        {fmtCurrency(v as number)}
-      </span>
-    ),
-  },
-  {
-    key: 'varianceDollar',
-    label: 'Variance',
-    sortable: true,
-    className: 'text-right',
-    render: (_, row) => (
-      <VarianceBadge
-        actual={row.noi as number}
-        budget={row.budget as number}
-        higherIsBetter={true}
-      />
-    ),
-  },
-  {
-    key: 'status',
-    label: 'Status',
-    render: (v) => {
-      const statusMap: Record<string, string> = {
-        on_track: 'ACTIVE',
-        watch: 'WATCH',
-        alert: 'OVERDUE',
-      };
-      return <StatusBadge status={statusMap[v as string] ?? 'ACTIVE'} />;
-    },
-  },
-  {
-    key: 'propertyId',
-    label: '',
-    render: () => (
-      <ChevronRight className="h-4 w-4 text-[var(--muted-foreground)]" />
-    ),
-  },
-];
+    const matchesType = typeFilter === 'all' || d.property.type === typeFilter;
 
-// ── Page ─────────────────────────────────────────────────────────────────────
+    return matchesSearch && matchesType;
+  });
+}
 
-export default function TrackingPage() {
-  const router = useRouter();
-  const [rows] = React.useState<TrackingPropertyRow[]>(() => generatePortfolioTrackingRows());
-  const [alerts] = React.useState(() => generateAlerts());
-  const [alertPanelOpen, setAlertPanelOpen] = React.useState(true);
+// ── View toggle ───────────────────────────────────────────────────────────────
 
-  // Portfolio KPIs
-  const portfolioNoi = rows.reduce((s, r) => s + r.noi, 0);
-  const avgOccupancy = rows.length > 0
-    ? rows.reduce((s, r) => s + r.occupancyPct, 0) / rows.length
+interface ViewToggleProps {
+  view: ViewMode;
+  onChange: (v: ViewMode) => void;
+}
+
+function ViewToggle({ view, onChange }: ViewToggleProps) {
+  return (
+    <div className="flex items-center rounded-lg border border-[var(--border)] bg-[var(--muted)] p-1 gap-1">
+      {(['cards', 'table'] as ViewMode[]).map((v) => (
+        <button
+          key={v}
+          onClick={() => onChange(v)}
+          className={cn(
+            'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all',
+            view === v
+              ? 'bg-[var(--card)] text-[var(--foreground)] shadow-sm'
+              : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
+          )}
+          aria-pressed={view === v}
+          aria-label={`${v} view`}
+        >
+          {v === 'cards' ? <LayoutGrid className="h-3.5 w-3.5" /> : <List className="h-3.5 w-3.5" />}
+          {v === 'cards' ? 'Cards' : 'Table'}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// ── Portfolio summary strip ───────────────────────────────────────────────────
+
+function PortfolioSummary({ data }: { data: PropertyCardData[] }) {
+  const totalUnits = data.reduce((s, d) => s + d.property.totalUnits, 0);
+  const avgOccupancy = data.length > 0
+    ? data.reduce((s, d) => s + d.occupancyPct, 0) / data.length
     : 0;
-  const totalBudget = rows.reduce((s, r) => s + r.budget, 0);
-  const totalVariance = portfolioNoi - totalBudget;
-  const activeAlerts = alerts.filter((a) => !a.isRead).length;
+  const totalNoi = data.reduce((s, d) => s + d.monthlyNoi, 0);
+  const totalValue = data.reduce((s, d) => s + d.property.currentValue, 0);
+
+  function fmt(n: number): string {
+    if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 1_000) return `$${(n / 1_000).toFixed(0)}K`;
+    return `$${n.toLocaleString()}`;
+  }
+
+  const pills = [
+    { label: 'Properties', value: String(data.length) },
+    { label: 'Total Units', value: String(totalUnits) },
+    { label: 'Avg Occupancy', value: `${avgOccupancy.toFixed(1)}%` },
+    { label: 'Portfolio NOI', value: fmt(totalNoi) },
+    { label: 'Total Value', value: fmt(totalValue) },
+  ];
 
   return (
-    <div className="flex h-[calc(100vh-57px)] overflow-hidden">
-      {/* ── Main content ────────────────────────────────────────────────── */}
-      <div className="flex-1 overflow-auto min-w-0">
-        <div className="p-6 space-y-6">
-          {/* Header */}
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <h1 className="font-display text-xl font-semibold text-[var(--foreground)]">
-                Portfolio Tracking
-              </h1>
-              <p className="text-sm text-[var(--muted-foreground)] mt-0.5">
-                Budget vs actuals across all properties
-              </p>
-            </div>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="gap-1.5 text-xs"
-              onClick={() => setAlertPanelOpen((v) => !v)}
-            >
-              {alertPanelOpen ? (
-                <>
-                  <PanelRightClose className="h-4 w-4" />
-                  Hide Alerts
-                </>
-              ) : (
-                <>
-                  <PanelRightOpen className="h-4 w-4" />
-                  Show Alerts
-                  {activeAlerts > 0 && (
-                    <span className="ml-1 rounded-full bg-[#e8504a] text-white text-[10px] font-bold w-4 h-4 flex items-center justify-center">
-                      {activeAlerts}
-                    </span>
-                  )}
-                </>
-              )}
+    <div className="flex items-center gap-4 flex-wrap">
+      {pills.map(({ label, value }) => (
+        <div key={label} className="flex items-center gap-2">
+          <span className="text-xs text-[var(--muted-foreground)]">{label}</span>
+          <span className="font-mono text-sm font-semibold text-[var(--foreground)] tabular-nums">
+            {value}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── Page ──────────────────────────────────────────────────────────────────────
+
+export default function PortfolioPage() {
+  const [viewMode, setViewMode] = React.useState<ViewMode>('cards');
+  const [search, setSearch] = React.useState('');
+  const [typeFilter, setTypeFilter] = React.useState<TypeFilter>('all');
+
+  const allData = React.useMemo(() => {
+    const properties = generateProperties(6);
+    return buildCardData(properties);
+  }, []);
+
+  const filtered = React.useMemo(
+    () => filterData(allData, search, typeFilter),
+    [allData, search, typeFilter]
+  );
+
+  const hasFilters = search.trim() !== '' || typeFilter !== 'all';
+
+  return (
+    <div className="flex-1 overflow-auto">
+      <div className="p-6 space-y-6 max-w-[1400px] mx-auto">
+        {/* Page header */}
+        <div className="flex items-start justify-between gap-4 flex-wrap">
+          <div>
+            <h1 className="font-display text-xl font-semibold text-[var(--foreground)]">
+              Portfolio
+            </h1>
+            <p className="text-sm text-[var(--muted-foreground)] mt-0.5">
+              All properties and performance at a glance
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <ViewToggle view={viewMode} onChange={setViewMode} />
+            <Button variant="secondary" size="sm" className="gap-1.5">
+              <Plus className="h-3.5 w-3.5" />
+              Add Property
             </Button>
           </div>
-
-          {/* KPI row */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <KpiCard
-              title="Portfolio NOI"
-              value={fmtCurrency(portfolioNoi)}
-              icon={DollarSign}
-              subtitle="Month-to-date"
-              trend={{ value: 3.2, isPositive: true }}
-            />
-            <KpiCard
-              title="Avg Occupancy"
-              value={`${avgOccupancy.toFixed(1)}%`}
-              icon={Building2}
-              subtitle="Across all properties"
-              variant={avgOccupancy >= 90 ? 'success' : avgOccupancy >= 80 ? 'warning' : 'danger'}
-            />
-            <KpiCard
-              title="Revenue vs Budget"
-              value={totalVariance >= 0 ? `+${fmtCurrency(totalVariance)}` : fmtCurrency(totalVariance)}
-              icon={TrendingUp}
-              subtitle="YTD variance"
-              variant={totalVariance >= 0 ? 'success' : 'danger'}
-            />
-            <KpiCard
-              title="Active Alerts"
-              value={activeAlerts}
-              icon={AlertTriangle}
-              subtitle={`${alerts.length} total alerts`}
-              variant={activeAlerts > 3 ? 'danger' : activeAlerts > 0 ? 'warning' : 'success'}
-            />
-          </div>
-
-          {/* Properties table */}
-          <div>
-            <h2 className="text-sm font-semibold text-[var(--foreground)] mb-3">
-              All Properties
-            </h2>
-            <DataTable
-              columns={COLUMNS}
-              data={rows}
-              searchKey="propertyName"
-              pageSize={10}
-              onRowClick={(row) => router.push(`/dashboard/tracking/${row.propertyId}`)}
-            />
-          </div>
         </div>
+
+        {/* Summary strip */}
+        <PortfolioSummary data={allData} />
+
+        {/* Search + filter row */}
+        <div className="flex items-center gap-3 flex-wrap">
+          <div className="relative flex-1 min-w-[200px] max-w-sm">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <Input
+              placeholder="Search by name or address..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="pl-9 h-9 text-sm"
+            />
+          </div>
+
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--muted-foreground)]" />
+            <Select
+              value={typeFilter}
+              onValueChange={(v) => setTypeFilter(v as TypeFilter)}
+            >
+              <SelectTrigger className="h-9 w-[160px] text-sm">
+                <SelectValue placeholder="Property Type" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All Types</SelectItem>
+                <SelectItem value="multifamily">Multifamily</SelectItem>
+                <SelectItem value="commercial">Commercial</SelectItem>
+                <SelectItem value="mixed-use">Mixed-Use</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          {hasFilters && (
+            <button
+              onClick={() => { setSearch(''); setTypeFilter('all'); }}
+              className="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] underline underline-offset-2 transition-colors"
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+
+        {/* Results count when filtered */}
+        {hasFilters && (
+          <p className="text-xs text-[var(--muted-foreground)] -mt-2">
+            Showing {filtered.length} of {allData.length} properties
+          </p>
+        )}
+
+        {/* Content area */}
+        {viewMode === 'cards' ? (
+          filtered.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-20 text-center">
+              <p className="text-sm font-medium text-[var(--foreground)]">No properties found</p>
+              <p className="text-xs text-[var(--muted-foreground)] mt-1">
+                Try adjusting your search or filter criteria
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+              {filtered.map((data, i) => (
+                <PropertyCard key={data.property.id} data={data} index={i} />
+              ))}
+            </div>
+          )
+        ) : (
+          <PropertyListTable rows={filtered} />
+        )}
       </div>
-
-      {/* ── Alert panel ─────────────────────────────────────────────────── */}
-      {alertPanelOpen && (
-        <div className="w-[300px] shrink-0 border-l border-[var(--border)] flex flex-col overflow-hidden">
-          <AlertPanel alerts={alerts} className="flex-1" />
-        </div>
-      )}
     </div>
   );
 }
