@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { useRouter } from 'next/navigation';
 import { motion, type Easing } from 'framer-motion';
 import { CheckCircle2, ArrowRight } from 'lucide-react';
 import type { Alert } from '@/lib/seed-data';
@@ -39,6 +40,8 @@ export interface AttentionBandProps {
 // ── Component ───────────────────────────────────────────────────────────────────
 
 export function AttentionBand({ alerts, className }: AttentionBandProps) {
+  const router = useRouter();
+
   // Sort: unread first, then by severity weight
   const severityWeight: Record<Alert['severity'], number> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
   const sorted = [...alerts].sort((a, b) => {
@@ -103,7 +106,7 @@ export function AttentionBand({ alerts, className }: AttentionBandProps) {
               <AttentionCard
                 alert={alert}
                 onClick={() => {
-                  // Placeholder — navigate to property detail
+                  router.push(`/dashboard/tracking/${alert.propertyId}`);
                 }}
               />
             </motion.div>
@@ -114,6 +117,7 @@ export function AttentionBand({ alerts, className }: AttentionBandProps) {
             <motion.button
               variants={cardVariants}
               type="button"
+              onClick={() => router.push('/dashboard/analytics')}
               className={cn(
                 'flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-border',
                 'min-w-[160px] max-w-[160px] shrink-0 snap-start p-4',
