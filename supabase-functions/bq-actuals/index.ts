@@ -310,7 +310,7 @@ function sqlPropertyUnits(propertySearch: string): string {
       SELECT
         property_name                                                AS PropertyName,
         CAST(unit_number AS STRING)                                  AS UnitNumber,
-        CONCAT(CAST(COALESCE(bedrooms, 0) AS STRING), 'BR')          AS FloorPlan,
+        CONCAT(COALESCE(CAST(bedrooms AS STRING), '0'), 'BR')        AS FloorPlan,
         'Occupied'                                                   AS Status,
         0                                                            AS DaysVacant,
         CAST(NULL AS STRING)                                         AS TurnStatus,
@@ -326,7 +326,7 @@ function sqlPropertyUnits(propertySearch: string): string {
       SELECT
         property_name                                                AS PropertyName,
         CAST(unit_number AS STRING)                                  AS UnitNumber,
-        CONCAT(CAST(COALESCE(bedrooms, 0) AS STRING), 'BR')          AS FloorPlan,
+        CONCAT(COALESCE(CAST(bedrooms AS STRING), '0'), 'BR')        AS FloorPlan,
         CASE WHEN is_preleased THEN 'Preleased' ELSE 'Vacant' END    AS Status,
         COALESCE(days_vacant, 0)                                     AS DaysVacant,
         CAST(NULL AS STRING)                                         AS TurnStatus,
