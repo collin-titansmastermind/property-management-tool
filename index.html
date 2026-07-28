@@ -498,7 +498,7 @@ async function loadUserProfile(userId) {
     // If the edge function fails, try direct table access
     try {
       var { data, error } = await sb.from('profiles').select('*').eq('id', userId).single();
-      if (!error && data) currentUser = data;
+      if (!error && data && data.status !== 'disabled') currentUser = data;
     } catch(e2) {
       console.warn('[BPOS] Could not load profile:', e2);
     }
