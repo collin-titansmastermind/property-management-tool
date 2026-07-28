@@ -693,12 +693,33 @@ Deno.serve(async (req) => {
 
     // ── Batch: one token, queries in parallel, per-type error isolation ──
     if (Array.isArray(body.batch)) {
+      // Cap the fan-out (EC-1): each entry is a concurrent BigQuery job on
+      // John's project and this endpoint is publicly callable with the
+      // publishable key. The dashboard sends 20; 25 leaves headroom.
+      const MAX_BATCH = 25;
+      if (body.batch.length > MAX_BATCH) {
+        return jsonResponse(
+          { error: `Batch too large: ${body.batch.length} entries (max ${MAX_BATCH})` },
+          400,
+        );
+      }
+
+      // Dedupe repeated types (EC-2): results are keyed by type, so
+      // duplicates would race and silently drop all but one — keep the
+      // first occurrence and skip the rest.
+      const seen = new Set<string>();
+      const items = (body.batch as (QueryParams & { type?: string })[]).filter((item) => {
+        const t = String(item?.type || "");
+        if (!t || seen.has(t)) return false;
+        seen.add(t);
+        return true;
+      });
+
       // deno-lint-ignore no-explicit-any
       const results: Record<string, any> = {};
       await Promise.all(
-        body.batch.map(async (item: QueryParams & { type?: string }) => {
+        items.map(async (item) => {
           const t = String(item?.type || "");
-          if (!t) return;
           try {
             const rows = await resolveType(t, item, getToken);
             results[t] = { rows };
