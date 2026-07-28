@@ -54,19 +54,17 @@ const NON_CAPEX_NONOP = `(
                       'MIP Insurance','Legal and Consulting Fees')
 )`;
 
-// 1. portfolio_summary — per-property P&L for the requested month, falling
-//    back to the latest month in financial_snapshots if that month has no
-//    data yet (e.g. the current month before the first pull lands).
+// 1. portfolio_summary — per-property P&L for STRICTLY the requested month.
+//    Returns [] when that month is absent: the tracker has its own
+//    prior-month fallback (bpos-tracking.html), and its toast/attribution
+//    labels rows with the requested month — a silent server-side MAX-month
+//    substitution would mislabel data and apply stale numbers if the
+//    pipeline ever stalls (QA FF-3).
 function sqlPortfolioSummary(year: number, month: number): string {
+  // `requested` is built from validated integers (handler enforces
+  // year 2000-2100, month 1-12) — safe to inline.
   const requested = `${year}-${String(month).padStart(2, "0")}`;
   return `
-    WITH target AS (
-      SELECT COALESCE(
-        (SELECT MAX(snapshot_month) FROM ${T}.financial_snapshots\`
-         WHERE snapshot_month = '${requested}'),
-        (SELECT MAX(snapshot_month) FROM ${T}.financial_snapshots\`)
-      ) AS m
-    )
     SELECT
       ANY_VALUE(fs.property_name)                        AS PropertyName,
       CAST(fs.property_id AS STRING)                     AS BuildiumPropertyId,
@@ -82,8 +80,7 @@ function sqlPortfolioSummary(year: number, month: number): string {
                    fs.total_amount, 0)), 2) AS CAPEX,
       ROUND(SUM(IF(fs.t12_section = 'non_operating_expense', fs.total_amount, 0)), 2) AS TotalNonOperating
     FROM ${T}.financial_snapshots\` fs
-    CROSS JOIN target t
-    WHERE fs.snapshot_month = t.m
+    WHERE fs.snapshot_month = '${requested}'
     GROUP BY fs.property_id, fs.snapshot_month
     ORDER BY PropertyName
   `;
