@@ -72,28 +72,42 @@ Deno.serve(async (req) => {
 
     const { data: callerProfile } = await admin
       .from("profiles")
-      .select("role, status")
+      .select("*")
       .eq("id", caller.id)
       .single();
 
-    const isAdmin = callerProfile?.role === "superadmin" || callerProfile?.role === "admin";
+    // This project's auth.users is shared with an unrelated app — an auth
+    // user with no BPOS profile gets a clean 403, never a 500 (EH-2).
+    if (!callerProfile) {
+      return json({ error: "Access denied: no profile for this account" }, 403);
+    }
+
+    // Server-side enforcement of the disabled state (FF-1): a disabled user
+    // still holds valid credentials, so EVERY action must reject here —
+    // otherwise "Disabled" in the Users module is cosmetic.
+    if (callerProfile.status === "disabled") {
+      return json({ error: "Account disabled" }, 403);
+    }
+
+    const isAdmin = callerProfile.role === "superadmin" || callerProfile.role === "admin";
 
     const body = await req.json().catch(() => ({}));
     const action = String(body?.action || "");
 
     // ── me ──
     if (action === "me") {
-      const { data: profile, error } = await admin
-        .from("profiles")
-        .select("*")
-        .eq("id", caller.id)
-        .single();
-      if (error) throw error;
-      return json({ data: profile });
+      return json({ data: callerProfile });
     }
 
     // ── activate (first-login password set) ──
     if (action === "activate") {
+      // Only a freshly-invited account may activate itself (FF-1): active
+      // users have no business here, and disabled users are already
+      // rejected above — without this gate a disabled user could flip
+      // their own status back to active.
+      if (callerProfile.status !== "invited") {
+        return json({ error: "Account is not pending activation" }, 403);
+      }
       const newPassword = String(body?.newPassword || "");
       if (newPassword.length < 6) {
         return json({ error: "Password must be at least 6 characters" }, 400);
@@ -183,12 +197,22 @@ Deno.serve(async (req) => {
 
       const { data: targetProfile } = await admin
         .from("profiles")
-        .select("role")
+        .select("*")
         .eq("id", userId)
         .single();
       if (!targetProfile) return json({ error: "User not found" }, 404);
-      if (targetProfile.role === "superadmin" && callerProfile?.role !== "superadmin") {
+      if (targetProfile.role === "superadmin" && callerProfile.role !== "superadmin") {
         return json({ error: "Cannot modify superadmin" }, 403);
+      }
+
+      // Validate the password BEFORE any write (FF-5): a short password must
+      // 400 with nothing committed, not be silently dropped mid-update.
+      let newPassword: string | null = null;
+      if (body.newPassword !== undefined && body.newPassword !== null && body.newPassword !== "") {
+        newPassword = String(body.newPassword);
+        if (newPassword.length < 6) {
+          return json({ error: "Password must be at least 6 characters" }, 400);
+        }
       }
 
       const updates: Record<string, unknown> = {};
@@ -201,7 +225,7 @@ Deno.serve(async (req) => {
       if (body.role !== undefined) {
         const role = String(body.role);
         if (!VALID_ROLES.has(role)) return json({ error: `Invalid role: ${role}` }, 400);
-        if (role === "superadmin" && callerProfile?.role !== "superadmin") {
+        if (role === "superadmin" && callerProfile.role !== "superadmin") {
           return json({ error: "Only superadmin can grant superadmin" }, 403);
         }
         updates.role = role;
@@ -214,6 +238,17 @@ Deno.serve(async (req) => {
         updates.status = status;
       }
 
+      // Password FIRST, then profile (FF-5): if the password change fails,
+      // nothing has been committed and the 400 is fully truthful. If the
+      // profile write then fails, say so explicitly instead of pretending
+      // the whole update failed.
+      if (newPassword) {
+        const { error: pwErr } = await admin.auth.admin.updateUserById(userId, {
+          password: newPassword,
+        });
+        if (pwErr) return json({ error: "Password update failed: " + pwErr.message }, 400);
+      }
+
       let profile = targetProfile;
       if (Object.keys(updates).length) {
         const { data, error } = await admin
@@ -222,15 +257,14 @@ Deno.serve(async (req) => {
           .eq("id", userId)
           .select()
           .single();
-        if (error) throw error;
+        if (error) {
+          console.error("manage-users update: profile write failed:", error);
+          return json({
+            error: "Profile update failed",
+            ...(newPassword ? { warning: "The password WAS updated before this failure" } : {}),
+          }, 500);
+        }
         profile = data;
-      }
-
-      if (body.newPassword && String(body.newPassword).length >= 6) {
-        const { error: pwErr } = await admin.auth.admin.updateUserById(userId, {
-          password: String(body.newPassword),
-        });
-        if (pwErr) return json({ error: "Password update failed: " + pwErr.message }, 400);
       }
 
       return json({ data: profile });
@@ -241,12 +275,21 @@ Deno.serve(async (req) => {
       const userId = String(body?.userId || "");
       if (!userId) return json({ error: "userId is required" }, 400);
 
+      // Self-delete guard (FF-2): the client only blocks this UI-side.
+      if (userId === caller.id) {
+        return json({ error: "Cannot delete your own account" }, 403);
+      }
+
       const { data: targetProfile } = await admin
         .from("profiles")
         .select("role")
         .eq("id", userId)
         .single();
-      if (targetProfile?.role === "superadmin") {
+      // No profile → 404, and NEVER touch auth.users (FF-2): this project's
+      // auth.users is shared with an unrelated app, so an unknown UUID may
+      // be one of that app's logins.
+      if (!targetProfile) return json({ error: "User not found" }, 404);
+      if (targetProfile.role === "superadmin") {
         return json({ error: "Cannot delete superadmin" }, 403);
       }
 
@@ -254,13 +297,23 @@ Deno.serve(async (req) => {
       if (profErr) throw profErr;
 
       const { error: authErr } = await admin.auth.admin.deleteUser(userId);
-      if (authErr) console.warn("Auth user deletion failed:", authErr.message);
+      if (authErr) {
+        // Report the partial state truthfully (EH-3) — a login-capable auth
+        // user with no profile is exactly the shape FF-2/EH-2 guard against.
+        console.error("manage-users delete: auth user deletion failed:", authErr.message);
+        return json({
+          success: false,
+          error: "Profile removed, but the user's login could not be deleted",
+        }, 500);
+      }
 
       return json({ success: true });
     }
 
     return json({ error: "Unknown action: " + action }, 400);
   } catch (err) {
-    return json({ error: (err as Error).message || "Internal error" }, 500);
+    // Never leak raw Postgres/driver detail to clients (EH-1).
+    console.error("manage-users unhandled error:", err);
+    return json({ error: "Internal server error" }, 500);
   }
 });
