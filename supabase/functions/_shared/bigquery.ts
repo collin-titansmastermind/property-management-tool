@@ -115,8 +115,29 @@ export async function runQuery(token: string, sql: string): Promise<any[]> {
     },
   );
 
-  const data = await res.json();
+  let data = await res.json();
   if (data.error) throw new Error(data.error.message);
+
+  // jobComplete:false means the query outran timeoutMs — rows/schema are
+  // ABSENT, not empty, so returning here would present partial/no data as
+  // truth (QA FF-4). Poll getQueryResults on the job until it completes
+  // (each poll long-polls up to 60s server-side) or give up loudly.
+  const jobId: string | undefined = data.jobReference?.jobId;
+  const location: string | undefined = data.jobReference?.location;
+  const locParam = location ? `&location=${encodeURIComponent(location)}` : "";
+  let polls = 0;
+  while (data.jobComplete === false) {
+    if (!jobId) throw new Error("BigQuery job incomplete and no jobId to poll");
+    if (++polls > 8) {
+      throw new Error(`BigQuery query did not complete after ${polls - 1} polls (job ${jobId})`);
+    }
+    const pollRes = await fetch(
+      `https://bigquery.googleapis.com/bigquery/v2/projects/${BQ_PROJECT_ID}/queries/${jobId}?timeoutMs=60000&maxResults=10000${locParam}`,
+      { headers: { "Authorization": `Bearer ${token}` } },
+    );
+    data = await pollRes.json();
+    if (data.error) throw new Error(data.error.message);
+  }
 
   const fields = (data.schema?.fields || []).map((f: { name: string }) => f.name);
   // deno-lint-ignore no-explicit-any
@@ -130,9 +151,8 @@ export async function runQuery(token: string, sql: string): Promise<any[]> {
   let pageToken: string | undefined = data.pageToken;
 
   while (pageToken) {
-    const jobId = data.jobReference?.jobId;
     const pageRes = await fetch(
-      `https://bigquery.googleapis.com/bigquery/v2/projects/${BQ_PROJECT_ID}/queries/${jobId}?pageToken=${pageToken}&maxResults=10000`,
+      `https://bigquery.googleapis.com/bigquery/v2/projects/${BQ_PROJECT_ID}/queries/${jobId}?pageToken=${pageToken}&maxResults=10000${locParam}`,
       { headers: { "Authorization": `Bearer ${token}` } },
     );
     const pageData = await pageRes.json();
