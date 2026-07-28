@@ -6,8 +6,8 @@
  * NEVER put the service_role key here. Anon key only.
  */
 
-const SUPABASE_URL  = 'https://hpsvhffjebeuqutwpkaa.supabase.co';
-const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imhwc3ZoZmZqZWJldXF1dHdwa2FhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ0NTI3NTQsImV4cCI6MjA5MDAyODc1NH0.xAjHM7s6IphX_oOA_Qma4sspmlLywX209EssAursr0w';
+const SUPABASE_URL  = 'https://eynyikwfntrpgqkcslzv.supabase.co';
+const SUPABASE_ANON = 'sb_publishable_8t_G6JYhd8-FkLd9vmjAZA_PdychiR9';
 
 // ── Low-level fetch wrapper ──────────────────────────────────
 async function sbFetch(path, opts = {}) {

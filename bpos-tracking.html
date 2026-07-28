@@ -4466,8 +4466,10 @@ renderPage = function() {
 // IDs based on array index so all existing event handlers work.
 // ══════════════════════════════════════════════════════════════
 
-const SUPA_URL  = 'https://hpsvhffjebeuqutwpkaa.supabase.co';
-const SUPA_KEY  = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imhwc3ZoZmZqZWJldXF1dHdwa2FhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ0NTI3NTQsImV4cCI6MjA5MDAyODc1NH0.xAjHM7s6IphX_oOA_Qma4sspmlLywX209EssAursr0w';
+const SUPA_URL  = 'https://eynyikwfntrpgqkcslzv.supabase.co';
+// Publishable API key (sb_publishable_...) — the client-safe key for this
+// project's new API-key model (legacy anon JWTs 401 on /rest/v1 via Kong).
+const SUPA_KEY  = 'sb_publishable_8t_G6JYhd8-FkLd9vmjAZA_PdychiR9';
 
 let dbOnline = false;
 let _syncEl  = null;
@@ -4865,8 +4867,11 @@ async function seedDemo() {
         }),
       });
 
-      // Insert actuals for current month
-      await sbReq('actuals', {
+      // Insert actuals for current month.
+      // on_conflict is required for merge-duplicates to upsert on the
+      // UNIQUE(property_id,year,month) constraint — without it PostgREST
+      // targets the PK (fresh uuid) and a repeat save 409s.
+      await sbReq('actuals?on_conflict=property_id,year,month', {
         method: 'POST',
         headers: { 'Prefer': 'resolution=merge-duplicates,return=representation' },
         body: JSON.stringify({
@@ -4888,7 +4893,7 @@ async function seedDemo() {
       for (let m = 0; m < 12; m++) {
         const noi = prop.actuals.monthlyNOI[m];
         if (noi !== null) {
-          await sbReq('noi_history', {
+          await sbReq('noi_history?on_conflict=property_id,year,month', {
             method: 'POST',
             headers: { 'Prefer': 'resolution=merge-duplicates,return=representation' },
             body: JSON.stringify({
@@ -5127,7 +5132,10 @@ async function dbSaveActuals(prop) {
   const now = new Date();
   syncBadge('saving', '↑ Saving actuals…');
   try {
-    await sbReq('actuals', {
+    // on_conflict targets UNIQUE(property_id,year,month) so a re-save of the
+    // same month updates in place (without it PostgREST upserts on the PK
+    // and the second save 409s on the unique constraint).
+    await sbReq('actuals?on_conflict=property_id,year,month', {
       method:  'POST',
       headers: { 'Prefer': 'resolution=merge-duplicates,return=representation' },
       body: JSON.stringify({
@@ -5147,7 +5155,7 @@ async function dbSaveActuals(prop) {
     // Also write NOI to history
     const actInc = prop.actuals.income.reduce((s, v) => s + v, 0);
     const actExp = prop.actuals.expenses.reduce((s, v) => s + v, 0);
-    await sbReq('noi_history', {
+    await sbReq('noi_history?on_conflict=property_id,year,month', {
       method:  'POST',
       headers: { 'Prefer': 'resolution=merge-duplicates,return=representation' },
       body: JSON.stringify({

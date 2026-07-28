@@ -355,8 +355,10 @@ html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);fon
 // ============================================================
 // SUPABASE CONFIG
 // ============================================================
-var SUPA_URL  = 'https://hpsvhffjebeuqutwpkaa.supabase.co';
-var SUPA_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imhwc3ZoZmZqZWJldXF1dHdwa2FhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ0NTI3NTQsImV4cCI6MjA5MDAyODc1NH0.xAjHM7s6IphX_oOA_Qma4sspmlLywX209EssAursr0w';
+var SUPA_URL  = 'https://eynyikwfntrpgqkcslzv.supabase.co';
+// Publishable API key (sb_publishable_...) — the client-safe key for this
+// project's new API-key model (legacy anon JWTs 401 on /rest/v1 via Kong).
+var SUPA_ANON = 'sb_publishable_8t_G6JYhd8-FkLd9vmjAZA_PdychiR9';
 
 var sb = window.supabase.createClient(SUPA_URL, SUPA_ANON);
 
