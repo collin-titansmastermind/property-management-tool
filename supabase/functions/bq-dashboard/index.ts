@@ -1,423 +1,720 @@
+// ════════════════════════════════════════════════════════════════════
 // Supabase Edge Function: bq-dashboard
-// Connects to BigQuery project api-data-pull-492404 (buildium_data dataset)
-// Deploy: supabase functions deploy bq-dashboard
-// Secret: supabase secrets set GOOGLE_SERVICE_ACCOUNT_DASHBOARD="$(cat service_account.json)"
+// Serves bpos-dashboard.html + index.html (property_groups).
+//
+// Data source: BigQuery `api-data-pull-492404.pgo_shared` (the read-only
+// dataset shared with Collin's service account). The old buildium_data /
+// propup_data views are NOT visible to this key, so every query type is
+// derived from the pgo_shared views. Known gaps:
+//   - turns          → propup_data not shared → {rows:[]} (dashboard shows
+//                      a truthful "Unit Turns" data-warning banner)
+//   - group_summary  → no pre-aggregated group view → {rows:[]} (dashboard
+//                      falls back to client-side rollup from property rows)
+//   - property_groups→ served from public.property_groups in THIS project's
+//                      Postgres (editable seed; see migration 014)
+//
+// Request contract (unchanged from the old deployment):
+//   Single: { type, ...params }            → { rows, count } | 400 { error }
+//   Batch:  { batch: [{type,...}, ...] }   → { results: { <type>: {rows}|{error} } }
+//   Cache:  { action:'cache_type', type }  → { monthsCached, rowsCached }
+//           (requires a superadmin user JWT; writes public.dashboard_historical_cache
+//            with the service role)
+//   Cacheable types accept months:["YYYY-MM",...] to filter to a live window.
+//
+// Deploy: npx supabase functions deploy bq-dashboard --no-verify-jwt
+// ════════════════════════════════════════════════════════════════════
 
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
+import {
+  corsHeaders,
+  getAccessToken,
+  getServiceAccount,
+  jsonResponse,
+  monthsFilterSql,
+  runQuery,
+  T,
+} from "../_shared/bigquery.ts";
 
-const PROJECT_ID = 'api-data-pull-492404';
-const DATASET = 'buildium_data';
+const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
+const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
 
-/* ── Base64url helpers ─────────────────────────────────── */
-function b64url(data: Uint8Array): string {
-  return btoa(String.fromCharCode(...data))
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/* ── Reusable SQL fragments ────────────────────────────── */
+const LATEST_RR_MONTH = `(SELECT MAX(snapshot_month) FROM ${T}.rent_roll\`)`;
+const LEASE_END_DATE = `SAFE.PARSE_DATE('%Y-%m-%d', active_lease_to)`;
+
+// Live-sync months (2026-06+) carry NO bedrooms/bathrooms in rent_roll —
+// only backfilled months do (probe 2026-07-29: latest two months have 0 of
+// 2,493 units with bedroom data, but history covers 2,482). This CTE gives
+// each unit its most recent known config so latest-month queries can render
+// real unit types instead of "Unknown".
+const UNIT_CONFIG_CTE = `
+  unit_config AS (
+    SELECT unit_id, bedrooms, bathrooms FROM (
+      SELECT unit_id, bedrooms, bathrooms,
+        ROW_NUMBER() OVER (PARTITION BY unit_id ORDER BY snapshot_month DESC) AS rn
+      FROM ${T}.rent_roll\`
+      WHERE bedrooms IS NOT NULL AND bedrooms != ''
+    ) WHERE rn = 1
+  )`;
+
+// Friendly bedroom label (bedrooms is a PascalCase STRING like 'TwoBed';
+// '' on 4,986 rows and NULL on 94 — handled explicitly).
+const UNIT_TYPE_CASE = `
+  CASE bedrooms
+    WHEN 'Studio'   THEN 'Studio'
+    WHEN 'OneBed'   THEN '1BR'
+    WHEN 'TwoBed'   THEN '2BR'
+    WHEN 'ThreeBed' THEN '3BR'
+    WHEN 'FourBed'  THEN '4BR'
+    WHEN 'FiveBed'  THEN '5BR'
+    WHEN 'SixBed'   THEN '6BR'
+    ELSE 'Unknown'
+  END`;
+
+// Utility EXPENSE account matcher (ported from the old deployment, plus the
+// exact-'gas' fix: LIKE '%gas %' missed the account named exactly "Gas").
+const UTILITY_EXPENSE_MATCH = `(
+  LOWER(account_name) LIKE '%utilit%' OR LOWER(account_name) LIKE '%electric%'
+  OR LOWER(account_name) LIKE '%gas %' OR LOWER(account_name) = 'gas'
+  OR LOWER(account_name) LIKE '%water%' OR LOWER(account_name) LIKE '%sewer%'
+  OR LOWER(account_name) LIKE '%trash%'
+)`;
+const UTILITY_INCOME_MATCH = `(
+  LOWER(account_name) LIKE '%utility%' OR LOWER(account_name) LIKE '%rubs%'
+)`;
+
+// Recurring-income account matcher for the economic-occupancy derivation:
+// rent + recurring rents/fees that mirror recurring_charges_schedule lines.
+const RECURRING_INCOME_MATCH = `(
+  account_name IN ('Rent Income','Pet Rent','Carport Income','Parking Income',
+                   'Month-to-Month Premium','Common Area Fee',
+                   "Resident's Benefit Package",'Solar Equipment Fee')
+  OR LOWER(account_name) LIKE '%rental income%'
+  OR (LOWER(account_name) LIKE '%fee%' AND (
+        LOWER(account_name) LIKE '%water%' OR LOWER(account_name) LIKE '%gas%'
+        OR LOWER(account_name) LIKE '%trash%' OR LOWER(account_name) LIKE '%electric%'
+        OR LOWER(account_name) LIKE '%internet%' OR LOWER(account_name) LIKE '%cable%'
+        OR LOWER(account_name) LIKE '%utility%'))
+)`;
+const PASS_THROUGH_INCOME_MATCH = `(
+  LOWER(account_name) LIKE '%utility%' OR LOWER(account_name) LIKE '%chargeback%'
+  OR (LOWER(account_name) LIKE '%fee%' AND (
+        LOWER(account_name) LIKE '%water%' OR LOWER(account_name) LIKE '%gas%'
+        OR LOWER(account_name) LIKE '%trash%' OR LOWER(account_name) LIKE '%electric%'
+        OR LOWER(account_name) LIKE '%internet%' OR LOWER(account_name) LIKE '%cable%'))
+)`;
+
+// CAPEX classification within non_operating_expense (income_statement_snapshot,
+// portfolio_summary): everything that is NOT mortgage / AMF / parent-co /
+// interest / MIP / legal.
+const NON_CAPEX_NONOP = `(
+  LOWER(account_name) LIKE '%mortgage%'
+  OR LOWER(account_name) LIKE '%interest%'
+  OR account_name IN ('Asset Management Fee','Parent Company Expenses',
+                      'MIP Insurance','Legal and Consulting Fees')
+)`;
+
+/* ── Query builders ────────────────────────────────────── */
+interface QueryParams {
+  months?: unknown;
+  unit_id?: unknown;
 }
-function b64urlStr(str: string): string {
-  return b64url(new TextEncoder().encode(str));
-}
-function pemToArrayBuffer(pem: string): ArrayBuffer {
-  const b64 = pem
-    .replace(/-----BEGIN PRIVATE KEY-----/, '')
-    .replace(/-----END PRIVATE KEY-----/, '')
-    .replace(/\s/g, '');
-  const binary = atob(b64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes.buffer;
-}
 
-/* ── Google OAuth2 via Service Account JWT ─────────────── */
-async function getAccessToken(sa: any): Promise<string> {
-  const now = Math.floor(Date.now() / 1000);
-  const header = b64urlStr(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
-  const claims = b64urlStr(JSON.stringify({
-    iss: sa.client_email,
-    scope: 'https://www.googleapis.com/auth/bigquery.readonly',
-    aud: 'https://oauth2.googleapis.com/token',
-    exp: now + 3600,
-    iat: now,
-  }));
+type SqlBuilder = (p: QueryParams) => string;
 
-  const key = await crypto.subtle.importKey(
-    'pkcs8',
-    pemToArrayBuffer(sa.private_key),
-    { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-    false,
-    ['sign']
-  );
-
-  const sig = await crypto.subtle.sign(
-    'RSASSA-PKCS1-v1_5',
-    key,
-    new TextEncoder().encode(`${header}.${claims}`)
-  );
-
-  const jwt = `${header}.${claims}.${b64url(new Uint8Array(sig))}`;
-
-  const res = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: `grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=${jwt}`,
-  });
-
-  const data = await res.json();
-  if (!data.access_token) throw new Error('Auth failed: ' + JSON.stringify(data));
-  return data.access_token;
-}
-
-/* ── BigQuery Query Runner ─────────────────────────────── */
-async function runQuery(token: string, sql: string): Promise<any[]> {
-  let allRows: any[] = [];
-  let pageToken: string | undefined;
-  let schema: any;
-
-  // Initial query
-  const res = await fetch(
-    `https://bigquery.googleapis.com/bigquery/v2/projects/${PROJECT_ID}/queries`,
-    {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        query: sql,
-        useLegacySql: false,
-        maxResults: 10000,
-      }),
-    }
-  );
-
-  const data = await res.json();
-  if (data.error) throw new Error(data.error.message);
-
-  schema = data.schema;
-  const fields = (schema?.fields || []).map((f: any) => f.name);
-
-  const mapRows = (rows: any[]) =>
-    rows.map((row: any) =>
-      Object.fromEntries(fields.map((f: string, i: number) => [f, row.f[i].v]))
-    );
-
-  allRows = mapRows(data.rows || []);
-  pageToken = data.pageToken;
-
-  // Paginate if needed
-  while (pageToken) {
-    const jobId = data.jobReference?.jobId;
-    const pageRes = await fetch(
-      `https://bigquery.googleapis.com/bigquery/v2/projects/${PROJECT_ID}/queries/${jobId}?pageToken=${pageToken}&maxResults=10000`,
-      { headers: { 'Authorization': `Bearer ${token}` } }
-    );
-    const pageData = await pageRes.json();
-    if (pageData.error) throw new Error(pageData.error.message);
-    allRows = allRows.concat(mapRows(pageData.rows || []));
-    pageToken = pageData.pageToken;
-  }
-
-  return allRows;
-}
-
-/* ── Query Definitions ─────────────────────────────────── */
-const T = `\`${PROJECT_ID}.${DATASET}`;
-
-const QUERIES: Record<string, string> = {
-  // Portfolio-level occupancy (one row per property)
-  occupancy_summary: `SELECT * FROM ${T}.v_occupancy_summary\` ORDER BY property_name`,
-
-  // Full rent roll (one row per occupied unit)
-  rent_roll: `SELECT * FROM ${T}.v_rent_roll\` ORDER BY property_name, unit_number`,
-
-  // Vacant units
-  vacancy: `SELECT * FROM ${T}.v_vacancy\` ORDER BY property_name, days_vacant DESC`,
-
-  // Lease expirations with urgency buckets
-  lease_expirations: `SELECT * FROM ${T}.v_lease_expirations\` ORDER BY days_until_expiry ASC`,
-
-  // Stale leases (data quality)
-  stale_leases: `SELECT * FROM ${T}.v_stale_leases\` ORDER BY days_since_expired DESC`,
-
-  // Bedroom mix with average rents
-  // CRITICAL: Never use rental_units.is_occupied (Rule #1) — derive from Active non-stale lease joins
-  bedroom_mix: `
-    SELECT
-      ru.bedrooms,
-      COUNT(*) as total_units,
-      COUNTIF(l.lease_id IS NOT NULL AND l.is_stale = FALSE) as occupied_units,
-      ROUND(AVG(ru.market_rent), 0) as avg_market_rent,
-      ROUND(AVG(CASE WHEN l.rent_amount > 0 THEN l.rent_amount END), 0) as avg_actual_rent
-    FROM ${T}.rental_units\` ru
-    LEFT JOIN ${T}.leases\` l
-      ON ru.unit_id = l.unit_id AND l.lease_status = 'Active' AND l.is_stale = FALSE
-    GROUP BY ru.bedrooms
-    ORDER BY total_units DESC
-  `,
-
-  // Monthly occupancy trends (15 months of snapshots).
-  // Source of truth for historical physical + preleased occupancy and unit counts.
-  // Economic occupancy is NOT on this view — it lives on v_economic_occupancy
-  // (see the `economic_occupancy` query below).
-  // Uses SELECT * so the query can't be broken by column renames/removals in the view —
-  // previously we explicitly listed `vacant_units` which had been dropped, causing the
-  // whole query to error and the dashboard to fall back to live-only occupancy.
-  occupancy_snapshot_summary: `
-    SELECT *
-    FROM ${T}.v_occupancy_snapshot_summary\`
-    ORDER BY property_name, snapshot_month
-  `,
-
-  // NOI summary: income, expenses, NOI, non-operating per property per month
-  // Note: v_noi_summary uses property_name, not property_id
-  noi_summary: `
-    SELECT
-      property_name,
-      units,
-      month,
-      total_income,
-      total_expenses,
-      noi,
-      non_operating,
-      ROUND(noi + non_operating, 2) as net_income,
-      ROUND(CASE WHEN total_income > 0 THEN total_expenses / total_income ELSE NULL END, 4) as expense_ratio
-    FROM ${T}.v_noi_summary\`
-    ORDER BY property_name, month DESC
-  `,
-
-  // Income statement: per-account breakdown for drill-down
-  income_statement: `
-    SELECT
-      property_name,
-      account_name,
-      section,
-      is_pass_through,
-      month,
-      total_amount,
-      transaction_count
-    FROM ${T}.v_income_statement\`
-    ORDER BY property_name, month DESC, section, account_name
-  `,
-
-  // Income statement snapshot — SOURCE OF TRUTH for operating Income / Expenses / NOI / Expense Ratio
-  // Post-2026-04-13 fix: total_income and total_expenses are OPERATING-ONLY.
-  // Non-operating items (mortgage, capital improvements, AMF, parent-co expenses) are
-  // broken out into their own columns so the dashboard can show them separately.
-  // Expense Ratio = total_expenses / total_income (both operating-only).
-  // Uses SELECT * to stay resilient to column additions/renames in the view. We additionally
-  // alias snapshot_month → month so dashboard code works regardless of which name it expects.
-  income_statement_snapshot: `
-    SELECT v.*, v.snapshot_month AS month
-    FROM ${T}.v_income_statement_snapshot\` v
-    ORDER BY v.property_name, v.snapshot_month
-  `,
-
-  // Properties list with unit counts
-  properties: `
-    SELECT property_id, t12_name, api_name, units, is_active
-    FROM ${T}.properties\`
-    WHERE is_active = TRUE
-    ORDER BY t12_name
-  `,
-
-  // Financial detail (all accounts by property by month) for P&L table
-  financial_summary: `
-    SELECT
-      property_id, property_name, snapshot_month,
-      account_name, t12_section, sub_type,
-      total_amount, transaction_count
+const QUERIES: Record<string, SqlBuilder> = {
+  financial_summary: (p) => `
+    SELECT property_id, property_name, snapshot_month,
+           account_name, t12_section, sub_type,
+           total_amount, transaction_count
     FROM ${T}.financial_snapshots\`
+    WHERE 1=1 ${monthsFilterSql(p.months)}
     ORDER BY property_name, snapshot_month, t12_section, account_name
   `,
 
-  // PropUp unit turns with cross-system mapping + step schedule dates.
-  // Aliases match what bpos-dashboard.html expects:
-  //   board_name → board, unit_name → unit_number, date_move_out → move_out_date,
-  //   turnover_start_date → start_date, date_available → end_date
-  // Initial Walk / Final Walk dates come from turn_step_schedules (one LEFT JOIN each).
-  turns: `
+  noi_summary: (p) => `
+    WITH unit_counts AS (
+      SELECT property_id, COUNT(DISTINCT unit_id) AS units
+      FROM ${T}.rent_roll\`
+      WHERE snapshot_month = ${LATEST_RR_MONTH}
+      GROUP BY property_id
+    ),
+    agg AS (
+      SELECT
+        property_id,
+        ANY_VALUE(property_name) AS property_name,
+        snapshot_month AS month,
+        SUM(IF(t12_section = 'income', total_amount, 0))  AS total_income,
+        SUM(IF(t12_section = 'expense', total_amount, 0)) AS total_expenses,
+        SUM(IF(t12_section = 'non_operating_income', total_amount, 0))
+          - SUM(IF(t12_section = 'non_operating_expense', total_amount, 0)) AS non_operating
+      FROM ${T}.financial_snapshots\`
+      WHERE 1=1 ${monthsFilterSql(p.months)}
+      GROUP BY property_id, snapshot_month
+    )
     SELECT
-      t.turnover_id,
-      t.board_name                  AS board,
-      t.unit_name                   AS unit_number,
-      t.property_name               AS propup_property_name,
-      t.unit_type,
-      t.square_footage,
-      t.finish_level,
-      t.active_workflow_step,
-      t.assignee_name,
-      t.vacancy_loss,
-      t.last_rent_cost,
-      t.unit_rent,
-      t.is_unit_down,
-      t.is_unit_on_hold,
-      t.date_move_out               AS move_out_date,
-      t.pms_move_out_date,
-      t.turnover_start_date         AS start_date,
-      t.date_showable,
-      t.date_available              AS end_date,
-      t.date_created,
-      t.date_updated,
-      t.is_completed,
-      t.is_canceled,
-      iw.due_date                   AS initial_walk_date,
-      iw.status                     AS initial_walk_status,
-      fw.due_date                   AS final_walk_date,
-      fw.status                     AS final_walk_status,
-      pm.buildium_property_id,
-      bp.t12_name                   AS property_name
-    FROM \`${PROJECT_ID}.propup_data.turnovers\` t
-    LEFT JOIN \`${PROJECT_ID}.propup_data.turn_step_schedules\` iw
-      ON t.turnover_id = iw.turnover_id AND LOWER(iw.step_name) = 'initial walk'
-    LEFT JOIN \`${PROJECT_ID}.propup_data.turn_step_schedules\` fw
-      ON t.turnover_id = fw.turnover_id AND LOWER(fw.step_name) = 'final walk'
-    LEFT JOIN \`${PROJECT_ID}.propup_data.property_mapping\` pm
-      ON t.property_id = pm.propup_property_id
-    LEFT JOIN ${T}.properties\` bp
-      ON pm.buildium_property_id = bp.property_id
-    WHERE t.is_canceled = FALSE
-    ORDER BY t.is_completed DESC, bp.t12_name, t.unit_name
+      a.property_id, a.property_name,
+      COALESCE(u.units, 0) AS units,
+      a.month,
+      ROUND(a.total_income, 2)  AS total_income,
+      ROUND(a.total_expenses, 2) AS total_expenses,
+      ROUND(a.total_income - a.total_expenses, 2) AS noi,
+      ROUND(a.non_operating, 2) AS non_operating,
+      ROUND(a.total_income - a.total_expenses + a.non_operating, 2) AS net_income,
+      ROUND(SAFE_DIVIDE(a.total_expenses, NULLIF(a.total_income, 0)), 4) AS expense_ratio
+    FROM agg a
+    LEFT JOIN unit_counts u USING (property_id)
+    ORDER BY a.property_name, a.month DESC
   `,
 
-  // Economic occupancy per property per month — authoritative source.
-  // View: v_economic_occupancy (cash-basis pivot as of 2026-04-13).
-  //   Grain: one row per property_id × snapshot_month. snapshot_month is STRING 'YYYY-MM'.
-  //   economic_occupancy_pct is the per-property percentage (already ×100, rounded 1dp).
-  //
-  // CASH-BASIS PIVOT (2026-04-13): The numerator was rebuilt on actual cash collected per
-  // unit per month, sourced from lease_historical_payments (Buildium Payment, ElectronicPayment,
-  // Applied Prepayment). The old accrual-GL columns were renamed:
-  //   total_income            → total_collected
-  //   recurring_income        → recurring_collected
-  //   non_recurring_income    → non_recurring_collected
-  // New columns added: pass_through_collected (utility reimb + pass-throughs),
-  // prepayment_received (GL 18 prepayments parked awaiting application).
-  //
-  // IMPORTANT: DO NOT average economic_occupancy_pct to get a portfolio number. The
-  // authoritative portfolio rollup is dollar-weighted:
-  //   SUM(recurring_collected) / SUM(estimated_charge_potential) × 100
-  // We pull the numerator/denominator columns here so the dashboard can aggregate correctly.
-  //
-  // COVERAGE FILTER: The view now filters the denominator to "managed property-months" —
-  // properties that had any lease activity (charges or payments) in that month. This
-  // excludes units backfilled into rent_roll_snapshots for months before they were onboarded.
-  // If a month has fewer properties than the prior month, check whether Buildium payments
-  // have been ingested for that snapshot_month yet.
-  economic_occupancy: `
+  occupancy_summary: () => `
     SELECT
       property_id,
-      property_name,
+      ANY_VALUE(property_name) AS property_name,
+      COUNT(*)                          AS total_units,
+      COUNTIF(is_physically_occupied)   AS occupied_units,
+      COUNTIF(is_truly_vacant)          AS vacant_units,
+      COUNTIF(is_preleased)             AS preleased_units,
+      ROUND(SAFE_DIVIDE(COUNTIF(is_physically_occupied), COUNT(*)) * 100, 2) AS physical_occupancy
+    FROM ${T}.rent_roll\`
+    WHERE snapshot_month = ${LATEST_RR_MONTH}
+    GROUP BY property_id
+    ORDER BY property_name
+  `,
+
+  occupancy_snapshot_summary: (p) => `
+    SELECT
+      property_id,
+      ANY_VALUE(property_name) AS property_name,
       snapshot_month,
-      total_units,
-      occupied_units,
-      preleased_units,
-      vacant_units,
-      physical_occupancy_pct,
-      economic_occupancy_pct,
-      economic_vs_physical_variance,
-      total_collected,
-      recurring_collected,
-      non_recurring_collected,
-      pass_through_collected,
-      prepayment_received,
-      estimated_charge_potential
-    FROM ${T}.v_economic_occupancy\`
+      COUNT(*)                        AS total_units,
+      COUNTIF(is_physically_occupied) AS occupied_units,
+      COUNTIF(is_truly_vacant)        AS vacant_units,
+      COUNTIF(is_preleased)           AS preleased_units,
+      ROUND(SAFE_DIVIDE(COUNTIF(is_physically_occupied), COUNT(*)) * 100, 2) AS physical_occupancy_pct,
+      ROUND(SAFE_DIVIDE(COUNTIF(is_physically_occupied OR is_preleased), COUNT(*)) * 100, 2) AS preleased_occupancy_pct
+    FROM ${T}.rent_roll\`
+    WHERE 1=1 ${monthsFilterSql(p.months)}
+    GROUP BY property_id, snapshot_month
     ORDER BY property_name, snapshot_month
   `,
 
-  // Property groups — maps group_name to property_id/property_name
-  property_groups: `
+  rent_roll: () => `
+    WITH ${UNIT_CONFIG_CTE}
     SELECT
-      group_id,
-      group_name,
-      property_id,
-      property_name
-    FROM ${T}.property_groups\`
-    ORDER BY group_name, property_name
+      r.property_id, r.property_name, r.unit_id, r.unit_number, r.building_name,
+      COALESCE(NULLIF(r.bedrooms, ''), c.bedrooms)   AS bedrooms,
+      COALESCE(NULLIF(r.bathrooms, ''), c.bathrooms) AS bathrooms,
+      r.unit_size_sqft, r.market_rent,
+      r.active_lease_id       AS lease_id,
+      r.active_lease_type     AS lease_type,
+      r.active_rent_amount    AS lease_rent,
+      r.active_tenant_names   AS tenant_names,
+      r.active_lease_from     AS lease_from_date,
+      r.active_lease_to       AS lease_to_date,
+      DATE_DIFF(${LEASE_END_DATE}, CURRENT_DATE(), DAY) AS days_until_expiry,
+      'Current' AS status,
+      ${UNIT_TYPE_CASE.replaceAll("bedrooms", "COALESCE(NULLIF(r.bedrooms, ''), c.bedrooms)")} AS unit_type
+    FROM ${T}.rent_roll\` r
+    LEFT JOIN unit_config c USING (unit_id)
+    WHERE r.snapshot_month = ${LATEST_RR_MONTH}
+      AND r.is_physically_occupied
+    ORDER BY r.property_name, r.unit_number
   `,
 
-  // Utility summary — utility income vs utility expense per property per month
-  // Utility expense accounts: names containing 'Utility', 'Utilities', 'Electric', 'Gas', 'Water', 'Sewer', 'Trash'
-  // Utility income accounts: names containing 'Utility Reimbursement', 'RUBS', 'Utility Income'
-  utility_summary: `
+  vacancy: () => `
+    WITH ${UNIT_CONFIG_CTE}
+    SELECT
+      r.property_id, r.property_name, r.unit_id, r.unit_number, r.building_name,
+      COALESCE(NULLIF(r.bedrooms, ''), c.bedrooms)   AS bedrooms,
+      COALESCE(NULLIF(r.bathrooms, ''), c.bathrooms) AS bathrooms,
+      r.unit_size_sqft, r.market_rent, r.is_preleased,
+      ${UNIT_TYPE_CASE.replaceAll("bedrooms", "COALESCE(NULLIF(r.bedrooms, ''), c.bedrooms)")} AS unit_type,
+      -- days_vacant proxy: days since the last lease ended. NULL when the
+      -- unit has no lease history in the snapshot (honestly unknowable here).
+      CASE WHEN ${LEASE_END_DATE} < CURRENT_DATE()
+           THEN DATE_DIFF(CURRENT_DATE(), ${LEASE_END_DATE}, DAY)
+      END AS days_vacant
+    FROM ${T}.rent_roll\` r
+    LEFT JOIN unit_config c USING (unit_id)
+    WHERE r.snapshot_month = ${LATEST_RR_MONTH}
+      AND r.is_truly_vacant
+    ORDER BY r.property_name, days_vacant DESC
+  `,
+
+  lease_expirations: () => `
+    WITH r AS (
+      SELECT *,
+        DATE_DIFF(${LEASE_END_DATE}, CURRENT_DATE(), DAY) AS d
+      FROM ${T}.rent_roll\`
+      WHERE snapshot_month = ${LATEST_RR_MONTH}
+        AND is_physically_occupied
+        AND active_lease_to IS NOT NULL AND active_lease_to != ''
+    )
+    SELECT
+      property_id, property_name, unit_id, unit_number,
+      active_rent_amount  AS rent_amount,
+      active_tenant_names AS tenant_names,
+      active_lease_to     AS lease_to_date,
+      d                   AS days_until_expiry,
+      CASE
+        WHEN d < 0   THEN 'EXPIRED'
+        WHEN d <= 30 THEN 'EXPIRING_30'
+        WHEN d <= 60 THEN 'EXPIRING_60'
+        ELSE 'EXPIRING_90'
+      END AS expiry_bucket
+    FROM r
+    WHERE d IS NOT NULL AND d <= 90
+    ORDER BY d ASC
+  `,
+
+  properties: () => `
     SELECT
       property_id,
-      property_name,
-      snapshot_month,
-      SUM(CASE
-        WHEN LOWER(t12_section) = 'income'
-          AND (LOWER(account_name) LIKE '%utility%' OR LOWER(account_name) LIKE '%rubs%')
-        THEN total_amount ELSE 0 END) AS utility_income,
-      SUM(CASE
-        WHEN LOWER(t12_section) IN ('expense', 'operating_expense')
-          AND (LOWER(account_name) LIKE '%utilit%' OR LOWER(account_name) LIKE '%electric%'
-               OR LOWER(account_name) LIKE '%gas %' OR LOWER(account_name) LIKE '%water%'
-               OR LOWER(account_name) LIKE '%sewer%' OR LOWER(account_name) LIKE '%trash%')
-        THEN total_amount ELSE 0 END) AS utility_expense
+      ANY_VALUE(property_name) AS t12_name,
+      ANY_VALUE(property_name) AS api_name,
+      COUNT(DISTINCT unit_id)  AS units,
+      TRUE AS is_active
+    FROM ${T}.rent_roll\`
+    WHERE snapshot_month = ${LATEST_RR_MONTH}
+    GROUP BY property_id
+    ORDER BY t12_name
+  `,
+
+  // Economic occupancy — DERIVED accrual proxy (pgo_shared has no payments
+  // data; gl_transactions is capex-only). Numerator = recurring income
+  // posted in financial_snapshots; denominator = recurring_charges_schedule
+  // monthly_equivalent (only exists for 2026-06+), falling back to occupied
+  // units' active rent from rent_roll for earlier months.
+  // Subject to the D2 truthfulness gate — if the derived pct pins ~100%,
+  // this type ships {rows:[]} instead (see EMPTY_TYPES).
+  economic_occupancy: (p) => `
+    WITH occ AS (
+      SELECT
+        property_id,
+        ANY_VALUE(property_name) AS property_name,
+        snapshot_month,
+        COUNT(*)                        AS total_units,
+        COUNTIF(is_physically_occupied) AS occupied_units,
+        COUNTIF(is_preleased)           AS preleased_units,
+        COUNTIF(is_truly_vacant)        AS vacant_units,
+        ROUND(SAFE_DIVIDE(COUNTIF(is_physically_occupied), COUNT(*)) * 100, 1) AS physical_occupancy_pct,
+        SUM(IF(is_physically_occupied, COALESCE(active_rent_amount, 0), 0))    AS rr_charge_potential
+      FROM ${T}.rent_roll\`
+      WHERE 1=1 ${monthsFilterSql(p.months)}
+      GROUP BY property_id, snapshot_month
+    ),
+    rcs AS (
+      SELECT property_id, FORMAT_DATE('%Y-%m', snapshot_month) AS snapshot_month,
+             SUM(monthly_equivalent) AS charge_potential
+      FROM ${T}.recurring_charges_schedule\`
+      WHERE NOT is_expired
+      GROUP BY 1, 2
+    ),
+    fin AS (
+      SELECT property_id, snapshot_month,
+        SUM(IF(t12_section = 'income', total_amount, 0)) AS total_collected,
+        SUM(IF(t12_section = 'income' AND ${RECURRING_INCOME_MATCH}, total_amount, 0)) AS recurring_collected,
+        SUM(IF(t12_section = 'income' AND ${PASS_THROUGH_INCOME_MATCH}, total_amount, 0)) AS pass_through_collected
+      FROM ${T}.financial_snapshots\`
+      GROUP BY 1, 2
+    )
+    SELECT
+      o.property_id, o.property_name, o.snapshot_month,
+      o.total_units, o.occupied_units, o.preleased_units, o.vacant_units,
+      o.physical_occupancy_pct,
+      ROUND(SAFE_DIVIDE(COALESCE(f.recurring_collected, 0),
+        NULLIF(COALESCE(r.charge_potential, o.rr_charge_potential), 0)) * 100, 1) AS economic_occupancy_pct,
+      ROUND(SAFE_DIVIDE(COALESCE(f.recurring_collected, 0),
+        NULLIF(COALESCE(r.charge_potential, o.rr_charge_potential), 0)) * 100
+        - o.physical_occupancy_pct, 1) AS economic_vs_physical_variance,
+      ROUND(COALESCE(f.total_collected, 0), 2)          AS total_collected,
+      ROUND(COALESCE(f.recurring_collected, 0), 2)      AS recurring_collected,
+      ROUND(COALESCE(f.total_collected, 0) - COALESCE(f.recurring_collected, 0), 2) AS non_recurring_collected,
+      ROUND(COALESCE(f.pass_through_collected, 0), 2)   AS pass_through_collected,
+      0 AS prepayment_received,
+      ROUND(COALESCE(r.charge_potential, o.rr_charge_potential), 2) AS estimated_charge_potential
+    FROM occ o
+    LEFT JOIN rcs r USING (property_id, snapshot_month)
+    LEFT JOIN fin f USING (property_id, snapshot_month)
+    ORDER BY o.property_name, o.snapshot_month
+  `,
+
+  utility_summary: (p) => `
+    SELECT
+      property_id, property_name, snapshot_month,
+      SUM(CASE WHEN LOWER(t12_section) = 'income' AND ${UTILITY_INCOME_MATCH}
+          THEN total_amount ELSE 0 END) AS utility_income,
+      SUM(CASE WHEN LOWER(t12_section) IN ('expense', 'operating_expense') AND ${UTILITY_EXPENSE_MATCH}
+          THEN total_amount ELSE 0 END) AS utility_expense
     FROM ${T}.financial_snapshots\`
+    WHERE 1=1 ${monthsFilterSql(p.months)}
     GROUP BY property_id, property_name, snapshot_month
     HAVING utility_income > 0 OR utility_expense > 0
     ORDER BY property_name, snapshot_month
   `,
 
-  // Utility Reimbursement — SOURCE OF TRUTH as of 2026-04-13.
-  // Previously the dashboard LIKE-matched account names in financial_snapshots.
-  // The canonical view v_utility_reimbursement enumerates 23 utility income GLs and
-  // 11 utility expense GLs and exposes utility_reimbursement_pct directly.
-  // Typical multifamily range: 40–80%.
-  utility_reimbursement: `
-    SELECT *
-    FROM ${T}.v_utility_reimbursement\`
+  // NOTE: divergence from John's v_utility_reimbursement (which enumerated
+  // 23 income + 11 expense GLs — that list is not visible in pgo_shared).
+  // This uses the same LIKE matching as utility_summary and computes the pct.
+  utility_reimbursement: (p) => `
+    SELECT
+      property_id, property_name, snapshot_month,
+      SUM(CASE WHEN LOWER(t12_section) = 'income' AND ${UTILITY_INCOME_MATCH}
+          THEN total_amount ELSE 0 END) AS utility_income,
+      SUM(CASE WHEN LOWER(t12_section) IN ('expense', 'operating_expense') AND ${UTILITY_EXPENSE_MATCH}
+          THEN total_amount ELSE 0 END) AS utility_expense,
+      ROUND(SAFE_DIVIDE(
+        SUM(CASE WHEN LOWER(t12_section) = 'income' AND ${UTILITY_INCOME_MATCH}
+            THEN total_amount ELSE 0 END),
+        NULLIF(SUM(CASE WHEN LOWER(t12_section) IN ('expense', 'operating_expense') AND ${UTILITY_EXPENSE_MATCH}
+            THEN total_amount ELSE 0 END), 0)
+      ) * 100, 1) AS utility_reimbursement_pct
+    FROM ${T}.financial_snapshots\`
+    WHERE 1=1 ${monthsFilterSql(p.months)}
+    GROUP BY property_id, property_name, snapshot_month
+    HAVING utility_income > 0 OR utility_expense > 0
     ORDER BY property_name, snapshot_month
   `,
 
-  // Group rollup — single view with all KPIs pre-aggregated by Buildium property group × month.
-  // Use this when filtering by group_name rather than rolling up property rows client-side.
-  group_summary: `
-    SELECT *
-    FROM ${T}.v_group_summary\`
-    ORDER BY group_name, snapshot_month
+  // is_locked: every month except the newest is treated as locked so the
+  // dashboard only live-overrides rents for the current month
+  // (coerceRentRollSnapshot merges live rent_roll into "unlocked" months).
+  snapshot_metadata: () => `
+    SELECT
+      snapshot_month,
+      CAST(snapshot_month != (SELECT MAX(snapshot_month) FROM ${T}.financial_snapshots\`) AS STRING) AS is_locked,
+      MAX(pull_date) AS last_updated
+    FROM ${T}.financial_snapshots\`
+    GROUP BY snapshot_month
+    ORDER BY snapshot_month DESC
   `,
 
-  // Snapshot metadata — for detecting current month / live data
-  // Uses SELECT * so the query doesn't break if columns are added/removed
-  snapshot_metadata: `SELECT * FROM ${T}.snapshot_metadata\` ORDER BY last_updated DESC`,
+  income_statement_snapshot: (p) => `
+    WITH unit_counts AS (
+      SELECT property_id, COUNT(DISTINCT unit_id) AS units
+      FROM ${T}.rent_roll\`
+      WHERE snapshot_month = ${LATEST_RR_MONTH}
+      GROUP BY property_id
+    ),
+    agg AS (
+      SELECT
+        property_id,
+        ANY_VALUE(property_name) AS property_name,
+        snapshot_month,
+        SUM(IF(t12_section = 'income', total_amount, 0))                AS total_income,
+        SUM(IF(t12_section = 'expense', total_amount, 0))               AS total_expenses,
+        SUM(IF(t12_section = 'non_operating_income', total_amount, 0))  AS non_operating_income,
+        SUM(IF(t12_section = 'non_operating_expense', total_amount, 0)) AS total_non_operating_expense,
+        SUM(IF(t12_section = 'non_operating_expense'
+               AND LOWER(account_name) LIKE '%mortgage%', total_amount, 0)) AS mortgage_payment,
+        SUM(IF(t12_section = 'non_operating_expense'
+               AND account_name = 'Asset Management Fee', total_amount, 0)) AS asset_management_fee,
+        SUM(IF(t12_section = 'non_operating_expense'
+               AND account_name = 'Parent Company Expenses', total_amount, 0)) AS parent_company_expenses,
+        SUM(IF(t12_section = 'non_operating_expense'
+               AND NOT ${NON_CAPEX_NONOP}, total_amount, 0)) AS capital_improvements
+      FROM ${T}.financial_snapshots\`
+      WHERE 1=1 ${monthsFilterSql(p.months)}
+      GROUP BY property_id, snapshot_month
+    )
+    SELECT
+      a.property_id, a.property_name,
+      a.snapshot_month, a.snapshot_month AS month,
+      COALESCE(u.units, 0) AS units,
+      ROUND(a.total_income, 2)                 AS total_income,
+      ROUND(a.total_expenses, 2)               AS total_expenses,
+      ROUND(a.total_income - a.total_expenses, 2) AS noi,
+      ROUND(SAFE_DIVIDE(a.total_expenses, NULLIF(a.total_income, 0)) * 100, 1) AS expense_ratio_pct,
+      ROUND(a.capital_improvements, 2)         AS capital_improvements,
+      ROUND(a.mortgage_payment, 2)             AS mortgage_payment,
+      ROUND(a.asset_management_fee, 2)         AS asset_management_fee,
+      ROUND(a.parent_company_expenses, 2)      AS parent_company_expenses,
+      ROUND(a.non_operating_income, 2)         AS non_operating_income,
+      ROUND(a.total_non_operating_expense, 2)  AS total_non_operating_expense,
+      ROUND(a.total_income - a.total_expenses
+            + a.non_operating_income - a.total_non_operating_expense, 2) AS net_income
+    FROM agg a
+    LEFT JOIN unit_counts u USING (property_id)
+    ORDER BY a.property_name, a.snapshot_month
+  `,
 
-  // Connection test
-  test: `SELECT 1 as ok, CURRENT_TIMESTAMP() as server_time`,
+  delinquency_snapshot_dates: () => `
+    SELECT DISTINCT CAST(snapshot_date AS STRING) AS snapshot_date
+    FROM ${T}.delinquency_snapshots\`
+    ORDER BY snapshot_date DESC
+  `,
+
+  // eviction_carry_over: balances older than 30 days (carried past the
+  // current billing month). pgo_shared has no explicit carry-over column;
+  // this mirrors how the frontend reconstructs it for backfilled dates
+  // (31-60 + 61-90 [+ 90+ on live dates]).
+  // prepaid_balance: no prepaid column in delinquency_snapshots → 0.
+  delinquency_property_rollup: () => `
+    WITH dim AS (
+      SELECT
+        property_id,
+        ANY_VALUE(property_name) AS property_name,
+        SUM(IF(is_physically_occupied, COALESCE(active_rent_amount, 0), 0)) AS expected_rent
+      FROM ${T}.rent_roll\`
+      WHERE snapshot_month = ${LATEST_RR_MONTH}
+      GROUP BY property_id
+    ),
+    agg AS (
+      SELECT
+        CAST(snapshot_date AS STRING) AS snapshot_date,
+        property_id,
+        SUM(balance_0_to_30_days)  AS balance_0_30,
+        SUM(balance_31_to_60_days) AS balance_31_60,
+        SUM(balance_61_to_90_days) AS balance_61_90,
+        SUM(balance_over_90_days)  AS balance_over_90,
+        SUM(total_balance)         AS total_delinquency,
+        COUNT(DISTINCT lease_id)   AS delinquent_leases
+      FROM ${T}.delinquency_snapshots\`
+      GROUP BY 1, 2
+    )
+    SELECT
+      a.snapshot_date, a.property_id,
+      d.property_name,
+      COALESCE(d.expected_rent, 0) AS expected_rent,
+      ROUND(a.total_delinquency, 2) AS total_delinquency,
+      ROUND(a.balance_0_30, 2)      AS balance_0_30,
+      ROUND(a.balance_31_60, 2)     AS balance_31_60,
+      ROUND(a.balance_61_90, 2)     AS balance_61_90,
+      ROUND(a.balance_over_90, 2)   AS balance_over_90,
+      ROUND(a.balance_31_60 + a.balance_61_90 + a.balance_over_90, 2) AS eviction_carry_over,
+      0 AS prepaid_balance,
+      a.delinquent_leases
+    FROM agg a
+    LEFT JOIN dim d USING (property_id)
+    ORDER BY a.snapshot_date DESC, a.property_id
+  `,
+
+  unit_turn_costs: () => `
+    SELECT * FROM ${T}.v_unit_turn_costs\`
+    ORDER BY snapshot_month, property_name, unit_number
+  `,
+
+  unit_turn_costs_by_category: () => `
+    SELECT * FROM ${T}.v_unit_turn_costs_by_category\`
+    ORDER BY snapshot_month, property_name, unit_number
+  `,
+
+  rent_roll_snapshot: (p) => `
+    SELECT
+      snapshot_month, property_id, property_name, unit_id, unit_number,
+      building_name, bedrooms, bathrooms, unit_size_sqft, market_rent,
+      active_rent_amount, future_rent_amount,
+      is_physically_occupied, is_preleased, is_truly_vacant
+    FROM ${T}.rent_roll\`
+    WHERE 1=1 ${monthsFilterSql(p.months)}
+    ORDER BY snapshot_month, property_name, unit_number
+  `,
+
+  capex_transactions_cash: (p) => {
+    const unitId = parseInt(String(p.unit_id), 10);
+    if (!Number.isInteger(unitId)) {
+      throw new Error("capex_transactions_cash requires an integer unit_id");
+    }
+    return `
+      SELECT * FROM ${T}.v_capex_transactions_cash\`
+      WHERE unit_id = ${unitId}
+      ORDER BY transaction_date DESC
+    `;
+  },
+
+  test: () => `SELECT 1 AS ok, CURRENT_TIMESTAMP() AS server_time`,
 };
 
-/* ── Edge Function Handler ─────────────────────────────── */
-serve(async (req) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  };
+// Types that intentionally return no rows (pgo_shared gaps — see header).
+const EMPTY_TYPES = new Set(["turns", "group_summary"]);
 
-  if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders });
+// Types resolved from this project's Postgres instead of BigQuery.
+const POSTGRES_TYPES = new Set(["property_groups"]);
+
+// Month column per cacheable type (for {action:'cache_type'} grouping).
+const MONTH_COLUMN: Record<string, string> = {
+  financial_summary: "snapshot_month",
+  noi_summary: "month",
+  occupancy_snapshot_summary: "snapshot_month",
+  economic_occupancy: "snapshot_month",
+  utility_summary: "snapshot_month",
+  utility_reimbursement: "snapshot_month",
+  income_statement_snapshot: "snapshot_month",
+  group_summary: "snapshot_month",
+  rent_roll_snapshot: "snapshot_month",
+};
+
+/* ── Postgres-backed types ─────────────────────────────── */
+// deno-lint-ignore no-explicit-any
+async function fetchPropertyGroups(): Promise<any[]> {
+  const res = await fetch(
+    `${SUPABASE_URL}/rest/v1/property_groups?select=group_id,group_name,property_id,property_name&order=group_name.asc,property_name.asc`,
+    {
+      headers: {
+        "apikey": SERVICE_ROLE_KEY,
+        "Authorization": `Bearer ${SERVICE_ROLE_KEY}`,
+      },
+    },
+  );
+  if (!res.ok) throw new Error(`property_groups read failed: ${res.status}`);
+  return await res.json();
+}
+
+/* ── Per-type resolver (shared by single + batch paths) ── */
+// deno-lint-ignore no-explicit-any
+async function resolveType(
+  type: string,
+  params: QueryParams,
+  getToken: () => Promise<string>,
+  // deno-lint-ignore no-explicit-any
+): Promise<any[]> {
+  if (EMPTY_TYPES.has(type)) return [];
+  if (POSTGRES_TYPES.has(type)) return await fetchPropertyGroups();
+  const builder = QUERIES[type];
+  if (!builder) {
+    throw new Error(
+      `Unknown query type: ${type}. Valid types: ` +
+        [...Object.keys(QUERIES), ...EMPTY_TYPES, ...POSTGRES_TYPES].join(", "),
+    );
+  }
+  const sql = builder(params);
+  const token = await getToken();
+  return await runQuery(token, sql);
+}
+
+/* ── cache_type: rebuild historical cache for one type ─── */
+async function handleCacheType(req: Request, type: string): Promise<Response> {
+  // 1. Verify the caller's JWT and superadmin role (service-role lookups).
+  const authHeader = req.headers.get("Authorization") || "";
+  const jwt = authHeader.replace(/^Bearer\s+/i, "");
+  if (!jwt) return jsonResponse({ error: "Not authenticated" }, 401);
+
+  const userRes = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: { "apikey": SERVICE_ROLE_KEY, "Authorization": `Bearer ${jwt}` },
+  });
+  if (!userRes.ok) return jsonResponse({ error: "Invalid or expired token" }, 401);
+  const user = await userRes.json();
+  if (!user?.id) return jsonResponse({ error: "Invalid or expired token" }, 401);
+
+  const profRes = await fetch(
+    `${SUPABASE_URL}/rest/v1/profiles?id=eq.${user.id}&select=role`,
+    {
+      headers: {
+        "apikey": SERVICE_ROLE_KEY,
+        "Authorization": `Bearer ${SERVICE_ROLE_KEY}`,
+      },
+    },
+  );
+  const profiles = profRes.ok ? await profRes.json() : [];
+  if (profiles[0]?.role !== "superadmin") {
+    return jsonResponse({ error: "Superadmin access required" }, 403);
+  }
+
+  // 2. Validate the type is cacheable.
+  const monthCol = MONTH_COLUMN[type];
+  if (!monthCol) {
+    return jsonResponse(
+      { error: `Type '${type}' is not cacheable. Cacheable: ${Object.keys(MONTH_COLUMN).join(", ")}` },
+      400,
+    );
+  }
+
+  // 3. Run the full query and group rows by month.
+  const rows = await resolveType(type, {}, tokenOnce());
+  // deno-lint-ignore no-explicit-any
+  const byMonth: Record<string, any[]> = {};
+  for (const row of rows) {
+    const raw = row[monthCol];
+    if (raw == null || raw === "") continue;
+    const month = String(raw).slice(0, 7);
+    (byMonth[month] ||= []).push(row);
+  }
+
+  // 4. Upsert one cache row per month (service role bypasses RLS).
+  const cacheRows = Object.entries(byMonth).map(([month, payload]) => ({
+    query_type: type,
+    snapshot_month: month,
+    payload,
+    row_count: payload.length,
+    cached_at: new Date().toISOString(),
+    cached_by: user.id,
+  }));
+
+  if (cacheRows.length) {
+    const upsertRes = await fetch(
+      `${SUPABASE_URL}/rest/v1/dashboard_historical_cache?on_conflict=query_type,snapshot_month`,
+      {
+        method: "POST",
+        headers: {
+          "apikey": SERVICE_ROLE_KEY,
+          "Authorization": `Bearer ${SERVICE_ROLE_KEY}`,
+          "Content-Type": "application/json",
+          "Prefer": "resolution=merge-duplicates,return=minimal",
+        },
+        body: JSON.stringify(cacheRows),
+      },
+    );
+    if (!upsertRes.ok) {
+      const txt = await upsertRes.text();
+      throw new Error(`Cache upsert failed ${upsertRes.status}: ${txt}`);
+    }
+  }
+
+  return jsonResponse({
+    monthsCached: cacheRows.length,
+    rowsCached: rows.length,
+  });
+}
+
+/** Lazily fetch ONE Google OAuth token, shared across all queries in a request. */
+function tokenOnce(): () => Promise<string> {
+  let tokenPromise: Promise<string> | null = null;
+  return () => {
+    if (!tokenPromise) tokenPromise = getAccessToken(getServiceAccount());
+    return tokenPromise;
+  };
+}
+
+/* ── Handler ───────────────────────────────────────────── */
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
   }
 
   try {
-    const saJson = Deno.env.get('GOOGLE_SERVICE_ACCOUNT_DASHBOARD');
-    if (!saJson) throw new Error('GOOGLE_SERVICE_ACCOUNT_DASHBOARD secret not set');
+    const body = await req.json().catch(() => ({}));
 
-    const sa = JSON.parse(saJson);
-    if (!sa.client_email) throw new Error('Invalid service account JSON');
+    // ── Cache admin ──
+    if (body.action === "cache_type") {
+      return await handleCacheType(req, String(body.type || ""));
+    }
 
-    const { type } = await req.json();
-    const sql = QUERIES[type];
-    if (!sql) throw new Error(`Unknown query type: ${type}. Valid types: ${Object.keys(QUERIES).join(', ')}`);
+    const getToken = tokenOnce();
 
-    const token = await getAccessToken(sa);
-    const rows = await runQuery(token, sql);
+    // ── Batch: one token, queries in parallel, per-type error isolation ──
+    if (Array.isArray(body.batch)) {
+      // deno-lint-ignore no-explicit-any
+      const results: Record<string, any> = {};
+      await Promise.all(
+        body.batch.map(async (item: QueryParams & { type?: string }) => {
+          const t = String(item?.type || "");
+          if (!t) return;
+          try {
+            const rows = await resolveType(t, item, getToken);
+            results[t] = { rows };
+          } catch (e) {
+            results[t] = { error: (e as Error).message };
+          }
+        }),
+      );
+      return jsonResponse({ results });
+    }
 
-    return new Response(JSON.stringify({ rows, count: rows.length }), {
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
-  } catch (e: any) {
-    return new Response(JSON.stringify({ error: e.message }), {
-      status: 400,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-    });
+    // ── Single type ──
+    const type = String(body.type || "");
+    const rows = await resolveType(type, body, getToken);
+    return jsonResponse({ rows, count: rows.length });
+  } catch (e) {
+    return jsonResponse({ error: (e as Error).message }, 400);
   }
 });
