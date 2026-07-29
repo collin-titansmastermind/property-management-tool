@@ -889,6 +889,13 @@ function getEffectiveOccupancy(prop) {
   if (occ.total > 0 && occ.occPct > 0) {
     return { value: occ.occPct, source: 'physical' };
   }
+  // No BQ occupancy AND no manually entered value: if the last refresh confirmed
+  // this property has no pgo_shared feed, its "0%" is absence of data, not a
+  // real occupancy reading — report source 'none' so averages/alerts skip it
+  // and the UI can show a truthful "No data feed" state (DV-005b).
+  if (prop.occFeedMissing && !(prop.actuals.occupancy > 0)) {
+    return { value: 0, source: 'none' };
+  }
   // Fall back to manually entered occupancy
   return { value: prop.actuals.occupancy, source: 'manual' };
 }
@@ -989,8 +996,10 @@ function getAlerts(prop) {
     alerts.push({sev:'red', icon:'⚑', text:`NOI tracking <strong>${fd(actualNOI)}/mo</strong> vs. budget ${fd(budgetNOI)} — miss of ${noiMissPct.toFixed(1)}%`});
 
   // ── Occupancy (pre-leased aware) ──
+  // source 'none' = property has no data feed (not in pgo_shared) — never
+  // generate occupancy alerts from the absence of data (DV-005b).
   const effOcc = getEffectiveOccupancy(prop);
-  if (T.occupancyMin.enabled && effOcc.value > 0 && effOcc.value < T.occupancyMin.value) {
+  if (T.occupancyMin.enabled && effOcc.source !== 'none' && effOcc.value > 0 && effOcc.value < T.occupancyMin.value) {
     const sourceTag = effOcc.source === 'pre-leased' ? ' (pre-leased)' : effOcc.source === 'physical' ? ' (physical)' : '';
     alerts.push({sev:'red', icon:'◎', text:`Occupancy${sourceTag} at <strong>${effOcc.value.toFixed(1)}%</strong> — below ${T.occupancyMin.value}% threshold`});
   }
@@ -1031,9 +1040,14 @@ function getPortfolioStats() {
     const a=p.actuals;
     return s+(a.income.reduce((si,r)=>si+r,0)-a.expenses.reduce((si,r)=>si+r,0));
   },0);
-  const avgOcc = properties.reduce((s,p)=>s+getEffectiveOccupancy(p).value,0)/properties.length;
+  // Average occupancy only over properties that actually report occupancy —
+  // properties with no data feed (source 'none') would drag the average down
+  // with false 0% readings (DV-005b).
+  const occReadings = properties.map(p=>getEffectiveOccupancy(p)).filter(o=>o.source!=='none');
+  const avgOcc = occReadings.length ? occReadings.reduce((s,o)=>s+o.value,0)/occReadings.length : 0;
+  const occReporting = occReadings.length;
   const atRisk = properties.filter(p=>getAlerts(p).some(a=>a.sev==='red')).length;
-  return {totalUnits,totalBudNOI,totalActNOI,avgOcc,atRisk};
+  return {totalUnits,totalBudNOI,totalActNOI,avgOcc,occReporting,atRisk};
 }
 
 // ══════════════════════════════════════
@@ -1069,7 +1083,7 @@ function renderPage() {
       <div class="pkpi">
         <div class="pkpi-label">Avg occupancy</div>
         <div class="pkpi-value ${stats.avgOcc>=THRESHOLDS.occupancyMin.value?'good':'bad'}">${stats.avgOcc.toFixed(1)}%</div>
-        <div class="pkpi-sub">Threshold: ${THRESHOLDS.occupancyMin.value}%</div>
+        <div class="pkpi-sub">Threshold: ${THRESHOLDS.occupancyMin.value}%${stats.occReporting<properties.length?` · ${stats.occReporting} of ${properties.length} reporting`:''}</div>
       </div>
       <div class="pkpi">
         <div class="pkpi-label">Properties at risk</div>
@@ -1214,7 +1228,18 @@ function renderPropDetail(prop) {
       midMonth:alerts.find(al=>al.text.includes('NOI') && al.text.includes('checkpoint'))?
         `${(actNOI/budNOI*100).toFixed(0)}% of budget at ${(MONTH_PCT*100).toFixed(0)}% through month`:null,
     },
-    {
+    effOcc.source==='none' ? {
+      // No pgo_shared feed for this property (DV-005b) — a red "0.0%" here
+      // would be untruthful. State the data gap instead.
+      label:'Occupancy', budget:fp(occThresh), actual:'No data feed',
+      cls:'warn',
+      barPct:0,
+      barColor:'var(--amber)',
+      variance:'This property has no occupancy data source',
+      varCls:'neg',
+      alert:null,
+      midMonth:null,
+    } : {
       label:'Occupancy' + (effOcc.source==='pre-leased'?' (Pre-leased)':''), budget:fp(occThresh), actual:fp(effOcc.value),
       cls:effOcc.value>=occThresh?'on-track':effOcc.value>=occThresh-3?'warn':'bad',
       barPct:Math.min(effOcc.value,100),
@@ -1527,10 +1552,23 @@ function renderPropDetail(prop) {
 // ══════════════════════════════════════
 function renderUnitTrackerSection(prop) {
   if (!prop.bqOccupancy && (!prop.bqUnits || !prop.bqUnits.length)) {
+    // Confirmed no-feed property (DV-005b): it's not in the pgo_shared dataset,
+    // so "Load Units" can never return anything — say so instead of offering a
+    // dead end. (Whether these tracker rows should be archived is pending with
+    // Collin/John — they stay in Postgres for now.)
+    if (prop.occFeedMissing) {
+      return '<div class="unit-tracker-section">'
+        + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">'
+        + '<span style="font-size:13px;font-weight:600;color:var(--text);">Unit Tracker</span>'
+        + '<span style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:var(--amber);background:rgba(251,191,36,.1);border:1px solid rgba(251,191,36,.25);border-radius:6px;padding:3px 8px;">No data feed</span>'
+        + '</div>'
+        + '<p style="font-size:12px;color:var(--text3);margin:0;">This property is not in the connected BigQuery dataset (pgo_shared), so live occupancy and unit data are unavailable. Actuals can still be entered manually.</p>'
+        + '</div>';
+    }
     return '<div class="unit-tracker-section">'
       + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">'
       + '<span style="font-size:13px;font-weight:600;color:var(--text);">Unit Tracker</span>'
-      + '<button class="btn-ghost" style="font-size:11px;" onclick="refreshPropUnits(\'' + prop.id + '\')">Load Units</button>'
+      + '<button class="btn-ghost" style="font-size:11px;" onclick="refreshPropUnits(' + prop.id + ')">Load Units</button>'
       + '</div>'
       + '<p style="font-size:12px;color:var(--text3);margin:0;">Click Load Units to fetch live unit data from BigQuery.</p>'
       + '</div>';
@@ -1551,7 +1589,7 @@ function renderUnitTrackerSection(prop) {
   let html = '<div class="unit-tracker-section">'
     + '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">'
     + '<span style="font-size:13px;font-weight:600;color:var(--text);">Unit Tracker</span>'
-    + '<button class="btn-ghost" style="font-size:11px;" onclick="refreshPropUnits(\'' + prop.id + '\')">&#8635; Refresh</button>'
+    + '<button class="btn-ghost" style="font-size:11px;" onclick="refreshPropUnits(' + prop.id + ')">&#8635; Refresh</button>'
     + '</div>'
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">';
   pills.forEach(function(p) {
@@ -1663,10 +1701,10 @@ function toggleArpShowAll() {
 // Used for: Edit budget on existing prop, or Add new property
 // Both use the same file-upload flow
 // ══════════════════════════════════════
-let bmState = {mode:'edit', propId:null, step:1, parsed:null, fileName:''};
+let bmState = {mode:'edit', propId:null, step:1, parsed:null, fileName:'', year:null, detectedName:''};
 
 function openBudgetModal(propId) {
-  bmState = {mode:'edit', propId, step:1, parsed:null, fileName:''};
+  bmState = {mode:'edit', propId, step:1, parsed:null, fileName:'', year:null, detectedName:''};
   document.getElementById('bm-title').textContent = 'Update budget';
   document.getElementById('bm-sub').textContent = 'Upload the annual budget file for this property. The app reads all line items automatically.';
   document.getElementById('budget-modal').classList.add('open');
@@ -1674,6 +1712,232 @@ function openBudgetModal(propId) {
 }
 function closeBudgetModal() {
   document.getElementById('budget-modal').classList.remove('open');
+}
+
+// Single-property budget modal renderer (DV-003).
+// Step 1: upload the property's annual budget file (same PGM parser as the
+// add-property and multi-property flows). Step 2: review parsed lines, adjust
+// the year/values, save into prop.budgetHistory[year] + Supabase.
+function renderBudgetModal() {
+  const body   = document.getElementById('budget-modal-body');
+  const footer = document.getElementById('budget-modal-footer');
+  const prop   = properties.find(p => p.id === bmState.propId);
+  if (!prop) { closeBudgetModal(); showToast('Could not find that property.', true); return; }
+
+  // ── STEP 1: Upload ──
+  if (bmState.step === 1) {
+    body.innerHTML = `
+      <div style="font-size:12px;color:var(--text3);margin-bottom:12px;">
+        Updating budget for <strong style="color:var(--text);">${prop.name}</strong>
+        · current budget year: ${prop.budgetYear}
+      </div>
+      <label class="upload-drop-zone" id="bm-udz"
+        ondragover="event.preventDefault();this.classList.add('drag-over')"
+        ondragleave="this.classList.remove('drag-over')"
+        ondrop="bmHandleDrop(event)">
+        <div class="udz-icon">⤒</div>
+        <div class="udz-title">Drop the annual budget file here</div>
+        <div class="udz-sub">Reads ▼ INCOME · ▼ OPERATING EXPENSES · ▼ NON-OPERATING EXPENSES automatically from your PGM format. If the workbook has one tab per property, the tab matching ${prop.name} is used.</div>
+        <div class="udz-formats"><span class="fmt-badge">XLSX</span><span class="fmt-badge">XLS</span><span class="fmt-badge">CSV</span></div>
+        <input type="file" id="bm-file-input" accept=".csv,.xlsx,.xls" onchange="bmHandleFile(this.files[0])"/>
+      </label>`;
+    footer.innerHTML = `
+      <button class="btn-ghost" onclick="closeBudgetModal()">Cancel</button>
+      <span style="font-size:12px;color:var(--text3);">Upload a file above to continue</span>`;
+    return;
+  }
+
+  // ── STEP 2: Review + save ──
+  const s = bmState.parsed || { income: [], expenses: [], nonop: [] };
+  const incTotal = s.income.reduce((t, r) => t + (parseFloat(r.monthly) || 0), 0);
+  const expTotal = s.expenses.reduce((t, r) => t + (parseFloat(r.monthly) || 0), 0);
+  const noi = incTotal - expTotal;
+
+  const renderReviewRows = (arr, sectionKey, color) => arr.map((r, i) => `
+    <tr>
+      <td style="color:var(--text2);">
+        <input style="background:none;border:none;outline:none;font-family:var(--font);font-size:12px;color:var(--text2);width:100%;"
+          type="text" value="${r.label}" onchange="bmState.parsed.${sectionKey}[${i}].label=this.value"/>
+      </td>
+      <td class="r" style="color:${color};">
+        <input style="background:none;border:none;outline:none;font-family:var(--mono);font-size:12px;color:${color};text-align:right;width:100%;"
+          type="text" value="${fd(r.monthly)}"
+          onchange="bmReviewVal('${sectionKey}',${i},this.value);bmRecalcReview()"/>
+      </td>
+      <td class="r" style="color:var(--text3);font-family:var(--mono);font-size:11px;">${fd(r.monthly * 12)}</td>
+    </tr>`).join('');
+
+  body.innerHTML = `
+    <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;">
+      <div style="flex:1;background:var(--bg3);border:1px solid var(--border);border-radius:9px;padding:12px 14px;">
+        <div style="font-size:11px;color:var(--text3);margin-bottom:3px;">Updating budget</div>
+        <div style="font-size:14px;font-weight:600;color:var(--text);">${prop.name}</div>
+        <div style="font-size:11px;color:var(--text3);margin-top:2px;">
+          ${bmState.fileName || '—'}${bmState.detectedName ? ' · detected sheet: ' + bmState.detectedName : ''}
+        </div>
+        <div style="display:flex;align-items:center;gap:7px;margin-top:8px;">
+          <span style="font-size:11px;color:var(--text3);">Budget year:</span>
+          <input type="number" value="${bmState.year}" min="2000" max="2100"
+            style="width:80px;background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:4px 8px;font-family:var(--mono);font-size:12px;color:var(--text);"
+            onchange="bmState.year=+this.value||bmState.year"/>
+        </div>
+      </div>
+      <div style="background:var(--bg3);border:1px solid var(--border);border-radius:9px;padding:12px 14px;display:flex;flex-direction:column;gap:4px;min-width:160px;">
+        <div style="display:flex;justify-content:space-between;font-size:12px;gap:14px;"><span style="color:var(--text3);">Income/mo</span><span style="color:var(--green);font-family:var(--mono);">${fd(incTotal)}</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;gap:14px;"><span style="color:var(--text3);">Expenses/mo</span><span style="font-family:var(--mono);">${fd(expTotal)}</span></div>
+        <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:600;border-top:1px solid var(--border);padding-top:4px;gap:14px;">
+          <span style="color:var(--text3);">NOI/mo</span>
+          <span id="bm-noi-val" style="color:${noi >= 0 ? 'var(--green)' : 'var(--red)'};font-family:var(--mono);">${fd(noi)}</span>
+        </div>
+      </div>
+    </div>
+    <div style="font-size:11px;color:var(--text3);margin-bottom:10px;">Review all figures below. Click any value to edit before saving. Saving replaces the ${bmState.year} budget for this property.</div>
+    <div style="max-height:320px;overflow-y:auto;background:var(--bg3);border:1px solid var(--border);border-radius:9px;overflow:hidden;">
+      <table class="review-table">
+        <thead><tr>
+          <th style="width:50%">Account</th>
+          <th class="r">Monthly</th>
+          <th class="r">Annual</th>
+        </tr></thead>
+        <tbody>
+          ${s.income.length ? `<tr class="sec-hd"><td colspan="3">Income — ${s.income.length} lines</td></tr>${renderReviewRows(s.income, 'income', 'var(--green)')}` : ''}
+          ${s.expenses.length ? `<tr class="sec-hd"><td colspan="3">Operating Expenses — ${s.expenses.length} lines</td></tr>${renderReviewRows(s.expenses, 'expenses', 'var(--text2)')}` : ''}
+          ${s.nonop.length ? `<tr class="sec-hd"><td colspan="3">Non-Operating — ${s.nonop.length} lines</td></tr>${renderReviewRows(s.nonop, 'nonop', 'var(--amber)')}` : ''}
+          <tr class="noi-row"><td>Net operating income</td>
+            <td class="r" style="color:${noi >= 0 ? 'var(--green)' : 'var(--red)'};font-family:var(--mono);">${fd(noi)}</td>
+            <td class="r" style="color:${noi >= 0 ? 'var(--green)' : 'var(--red)'};font-family:var(--mono);">${fd(noi * 12)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>`;
+
+  footer.innerHTML = `
+    <button class="btn-ghost" onclick="bmState.step=1;bmState.parsed=null;bmState.fileName='';renderBudgetModal()">← Back</button>
+    <button class="btn-primary" onclick="bmSaveBudget()">✓ Save budget</button>`;
+}
+
+function bmReviewVal(section, idx, rawVal) {
+  const v = Math.abs(parseFloat(String(rawVal).replace(/[$,\s]/g, '')) || 0);
+  bmState.parsed[section][idx].monthly = v;
+}
+
+function bmRecalcReview() {
+  const inc = bmState.parsed.income.reduce((t, r) => t + (parseFloat(r.monthly) || 0), 0);
+  const exp = bmState.parsed.expenses.reduce((t, r) => t + (parseFloat(r.monthly) || 0), 0);
+  const noi = inc - exp;
+  const el = document.getElementById('bm-noi-val');
+  if (el) { el.textContent = fd(noi); el.style.color = noi >= 0 ? 'var(--green)' : 'var(--red)'; }
+}
+
+function bmHandleDrop(e) {
+  e.preventDefault();
+  document.getElementById('bm-udz')?.classList.remove('drag-over');
+  const file = e.dataTransfer.files[0];
+  if (file) bmHandleFile(file);
+}
+
+function bmHandleFile(file) {
+  if (!file) return;
+  const prop = properties.find(p => p.id === bmState.propId);
+  bmState.fileName = file.name;
+  const ext = file.name.split('.').pop().toLowerCase();
+
+  const applyParsed = (parsed) => {
+    if (!parsed || (!parsed.income.length && !parsed.expenses.length)) {
+      showToast('No budget data found in that file.', true);
+      return;
+    }
+    bmState.parsed = {
+      income:   parsed.income.map(r => ({ label: r.label, monthly: r.monthly, actual2025: r.actual2025 })),
+      expenses: parsed.expenses.map(r => ({ label: r.label, monthly: r.monthly, actual2025: r.actual2025 })),
+      nonop:    parsed.nonop.map(r => ({ label: r.label, monthly: r.monthly, actual2025: r.actual2025, category: r.category || categorizeNonopLabel(r.label) })),
+    };
+    bmState.year = parsed.year || (prop && prop.budgetYear) || new Date().getFullYear();
+    bmState.detectedName = parsed.displayName || '';
+    bmState.step = 2;
+    renderBudgetModal();
+  };
+
+  if (ext === 'csv') {
+    const reader = new FileReader();
+    reader.onload = e => {
+      const rows = e.target.result.split('\n').map(l => {
+        const cols = []; let cur = '', inQ = false;
+        for (const ch of l + ',') { if (ch === '"') { inQ = !inQ; } else if (ch === ',' && !inQ) { cols.push(cur.trim()); cur = ''; } else { cur += ch; } }
+        return cols;
+      });
+      applyParsed(parsePGMSheet(rows, file.name.replace(/\.csv$/i, '').trim()));
+    };
+    reader.readAsText(file); return;
+  }
+  if (['xlsx', 'xls'].includes(ext)) {
+    const doRead = () => {
+      const reader = new FileReader();
+      reader.onload = e => {
+        try {
+          const wb = XLSX.read(e.target.result, { type: 'array', cellFormula: true });
+          // Parse every sheet with data; prefer the tab whose name matches this
+          // property (PGM workbooks carry one tab per property), else first hit.
+          const candidates = [];
+          for (const sn of wb.SheetNames) {
+            const ws = wb.Sheets[sn];
+            const rows = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+            const p = parsePGMSheet(rows.map(r => r.map(c => c === null || c === undefined ? '' : c)), sn, ws);
+            if (p.income.length > 0 || p.expenses.length > 0) candidates.push(p);
+          }
+          if (!candidates.length) { showToast('No budget data found.', true); return; }
+          const propName = normalizeBQName(prop ? prop.name : '');
+          const matched = propName && candidates.find(c =>
+            normalizeBQName(c.displayName) === propName || normalizeBQName(c.sheetName) === propName);
+          applyParsed(matched || candidates[0]);
+        } catch (err) { showToast('Could not read file. Try CSV.', true); }
+      };
+      reader.readAsArrayBuffer(file);
+    };
+    if (typeof XLSX === 'undefined') {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+      s.onload = doRead; document.head.appendChild(s);
+    } else doRead(); return;
+  }
+  showToast('Please upload XLSX, XLS, or CSV.', true);
+}
+
+function bmSaveBudget() {
+  const prop = properties.find(p => p.id === bmState.propId);
+  const s = bmState.parsed;
+  if (!prop || !s) { closeBudgetModal(); return; }
+  const year = (+bmState.year >= 2000 && +bmState.year <= 2100) ? +bmState.year : new Date().getFullYear();
+
+  const budget = {
+    income:   s.income.map(r => ({ label: r.label, monthly: parseFloat(r.monthly) || 0, annual: (parseFloat(r.monthly) || 0) * 12, actual2025: r.actual2025 || null })),
+    expenses: s.expenses.map(r => ({ label: r.label, monthly: parseFloat(r.monthly) || 0, annual: (parseFloat(r.monthly) || 0) * 12, actual2025: r.actual2025 || null })),
+    nonop:    s.nonop.map(r => ({ label: r.label, monthly: parseFloat(r.monthly) || 0, annual: (parseFloat(r.monthly) || 0) * 12, actual2025: r.actual2025 || null, category: r.category || categorizeNonopLabel(r.label) })),
+    capexBudget: s.nonop.filter(r => { const cat = r.category || categorizeNonopLabel(r.label); return cat === 'capex'; })
+      .reduce((t, r) => t + (parseFloat(r.monthly) || 0) * 12, 0),
+  };
+
+  if (!prop.budgetHistory) prop.budgetHistory = {};
+  prop.budgetHistory[year] = budget;
+  prop.budget = budget;
+  prop.budgetYear = year;
+  // Resize actuals arrays to match new budget line counts (same rule as the
+  // multi-property upload flow in confirmSaveBudget).
+  if (prop.actuals.income.length !== budget.income.length)
+    prop.actuals.income = budget.income.map(() => 0);
+  if (prop.actuals.expenses.length !== budget.expenses.length)
+    prop.actuals.expenses = budget.expenses.map(() => 0);
+  if (!prop.actuals.nonop || prop.actuals.nonop.length !== budget.nonop.length)
+    prop.actuals.nonop = budget.nonop.map(() => 0);
+
+  closeBudgetModal();
+  renderPage();
+  const lines = budget.income.length + budget.expenses.length + budget.nonop.length;
+  showToast(`${prop.name} — ${year} budget updated (${lines} lines).`);
+
+  if (typeof dbSaveBudget === 'function') {
+    try { dbSaveBudget(prop, year, budget); } catch (e) { console.warn('[BPOS] dbSaveBudget failed:', e.message); }
+  }
 }
 function openAddProp() {
   apState = {
@@ -4010,8 +4274,12 @@ async function refreshAllActuals() {
 }
 
 async function refreshPropUnits(propId) {
-  const prop = properties.find(function(p) { return p.id === propId; });
-  if (!prop) return;
+  // Normalize at the boundary: inline onclick handlers pass propId through an
+  // HTML string, so it can arrive as '30' while property ids are numeric — a
+  // strict === find would silently no-op (DV-004).
+  const pid = typeof propId === 'string' ? +propId : propId;
+  const prop = properties.find(function(p) { return p.id === pid; });
+  if (!prop) { showToast('Could not find that property in the tracker.', true); return; }
   showToast('Loading unit tracker for ' + prop.name + '…');
   try {
     let rows = [];
@@ -4076,6 +4344,8 @@ function saveBQCache() {
         bqActuals:   p.bqActuals || null,
         actualsSource: p.actualsSource || null,
         actualsLastUpdated: p.actualsLastUpdated || null,
+        // tri-state: true/false = last refresh verdict, undefined = never checked
+        occFeedMissing: typeof p.occFeedMissing === 'boolean' ? p.occFeedMissing : null,
       };
     });
     localStorage.setItem(BQ_CACHE_KEY, JSON.stringify(cache));
@@ -4096,6 +4366,7 @@ function restoreBQCache() {
       if (entry.bqActuals)   p.bqActuals   = entry.bqActuals;
       if (entry.actualsSource) p.actualsSource = entry.actualsSource;
       if (entry.actualsLastUpdated) p.actualsLastUpdated = entry.actualsLastUpdated;
+      if (typeof entry.occFeedMissing === 'boolean') p.occFeedMissing = entry.occFeedMissing;
     });
     const last = localStorage.getItem(BQ_LAST_SYNC_KEY);
     if (last) { bitqueryConfig.lastSync = +last; bitqueryConfig.connected = true; }
@@ -4241,6 +4512,15 @@ async function runDailyBQRefresh(forceRefresh) {
       agg.occPct = agg.total > 0 ? (agg.occupied / agg.total) * 100 : 0;
       g.prop.bqOccupancy = agg;
     });
+    // Truthful no-feed marking (DV-005b): the occupancy fetch succeeded, so any
+    // property still without a bqOccupancy row has NO pgo_shared data feed at
+    // all (8 tracker properties exist only in John's buildium_data — e.g.
+    // Central Heights, Dwell, Vassar Flats). Flag them so the UI can say
+    // "No data feed" instead of a false 0%, and so they're excluded from
+    // occupancy averages/alerts. NOTE: whether these 8 rows should be archived
+    // or removed from Postgres is a pending scope decision with Collin/John —
+    // do NOT delete them here.
+    properties.forEach(function(p){ p.occFeedMissing = !p.bqOccupancy; });
   } catch (e) { console.warn('[BPOS] BQ portfolio_occupancy failed:', e.message); }
 
   // 3. Per-property unit detail. Fire in parallel with a concurrency cap so
