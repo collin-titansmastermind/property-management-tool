@@ -87,10 +87,16 @@ function sqlPortfolioSummary(year: number, month: number): string {
 }
 
 // 2. portfolio_occupancy — latest rent_roll month, per property.
+//    Carries BuildiumPropertyId (like portfolio_summary) so the tracker's
+//    ID-first matcher works without the name-backfill cache — names drift
+//    between pgo_shared views (e.g. Buildium 175401 is "AksarbenLIV - PGO"
+//    in financial_snapshots but "Liv on 68th - PGO" in rent_roll), and
+//    name-only rows matched 0/38 properties on a cold start (DV-005 a+c).
 function sqlPortfolioOccupancy(): string {
   return `
     SELECT
       ANY_VALUE(property_name)                                       AS PropertyName,
+      CAST(property_id AS STRING)                                    AS BuildiumPropertyId,
       COUNT(*)                                                       AS TotalUnits,
       COUNTIF(is_physically_occupied)                                AS Occupied,
       COUNTIF(is_truly_vacant)                                       AS Vacant,
