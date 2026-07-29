@@ -1170,13 +1170,13 @@ body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:1
    ════════════════════════════════════════════════════════════════ */
 
 // ── CONFIG ──
-const SUPA_URL  = 'https://hpsvhffjebeuqutwpkaa.supabase.co';
+const SUPA_URL  = 'https://eynyikwfntrpgqkcslzv.supabase.co';
 // Publishable API key (sb_publishable_...) replaces the legacy anon JWT as of 2026-04-22.
 // Legacy anon JWT was being rejected by Kong with 401 "Invalid API key" on /rest/v1/ paths
 // (dashboard_historical_cache cache reads) even though it still worked for /auth/v1/ login
 // and for /functions/v1/ calls deployed with --no-verify-jwt. The publishable key is the
 // client-safe key for this Supabase project's new API-key model.
-const SUPA_KEY  = 'sb_publishable_UwEgtEhRSVQXsX3RzyeR4g_0Vr6o72_';
+const SUPA_KEY  = 'sb_publishable_8t_G6JYhd8-FkLd9vmjAZA_PdychiR9';
 const FN_NAME   = 'bq-dashboard';
 
 // ── MARKET MAPPING ──
@@ -1550,15 +1550,24 @@ const fmtPct1 = (v) => {
 const fmtDate = (d) => {
   if (!d) return '—';
   let dt;
-  // BigQuery REST API returns TIMESTAMP as epoch seconds (float string like "1.712e+09")
-  // or as ISO string. Handle both.
+  // BigQuery REST API returns DATE as ISO string ("2026-08-31") and TIMESTAMP as
+  // epoch seconds (float string like "1.712e+09"). Check ISO FIRST — the old
+  // epoch regex ([\d.eE+\-]+) also matched ISO dates (digits + hyphens), parsed
+  // "2026-08-31" as 2026 seconds, and rendered every date as Jan 1, 1970 (DV-006).
   if (typeof d === 'object' && d.v) d = d.v;  // BigQuery {v: value} wrapper
-  const num = typeof d === 'number' ? d : (typeof d === 'string' && /^[\d.eE+\-]+$/.test(d.trim()) ? parseFloat(d) : NaN);
-  if (!isNaN(num)) {
-    // If value < 1e12, it's epoch seconds — convert to ms. Otherwise already ms.
-    dt = new Date(num < 1e12 ? num * 1000 : num);
+  const s = typeof d === 'string' ? d.trim() : d;
+  if (typeof s === 'string' && /^\d{4}-\d{2}-\d{2}/.test(s)) {
+    // Date-only strings parse as UTC midnight; anchor to local midnight so the
+    // rendered day never shifts backward in negative-offset timezones.
+    dt = new Date(s.length === 10 ? s + 'T00:00:00' : s);
   } else {
-    dt = new Date(d);
+    const num = typeof s === 'number' ? s : (typeof s === 'string' && /^\d+(\.\d+)?([eE][+-]?\d+)?$/.test(s) ? parseFloat(s) : NaN);
+    if (!isNaN(num)) {
+      // If value < 1e12, it's epoch seconds — convert to ms. Otherwise already ms.
+      dt = new Date(num < 1e12 ? num * 1000 : num);
+    } else {
+      dt = new Date(s);
+    }
   }
   if (isNaN(dt.getTime())) return '—';
   return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
@@ -4880,7 +4889,16 @@ async function utbOpenDrillIn(unit, cats) {
     </div>`;
   }).join('');
 
-  // Transactions — on-demand fetch via edge function
+  // Transactions — on-demand fetch via edge function.
+  // Some v_unit_turn_costs rows carry a NULL unit_id (property-level capex with
+  // no unit attribution). The edge function correctly 400s on those, so don't
+  // fetch — show a truthful "no unit-level detail" state instead (DV-001).
+  if (unit.unit_id == null || !Number.isInteger(parseInt(unit.unit_id))) {
+    txnCount.textContent = 'property-level';
+    txnTable.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--text3);">Property-level spend — these costs aren't attributed to a specific unit, so no unit-level transaction detail is available.</td></tr>`;
+    backdrop.classList.add('open');
+    return;
+  }
   txnTable.innerHTML = `<tr><td colspan="6" style="text-align:center;padding:20px;color:var(--text3);">Loading transactions…</td></tr>`;
   txnCount.textContent = '';
   backdrop.classList.add('open');
@@ -5687,6 +5705,13 @@ async function loadDashboardData() {
       console.warn('[BPOS] Property access filter error:', e);
     }
 
+    // allProperties just changed — force the property-filter cache to rebuild.
+    // Without this, a view rendered during the load window (e.g. a sidebar click
+    // between the batch assignment above and this point) pins _allowedIdCache to
+    // an empty Set built from allProperties=[], and every view silently renders
+    // $0/empty until a filter interaction re-dirties the cache (DV-002).
+    _filterCacheDirty = true;
+
     // ── BUILD NAME → ID MAPS ──
     // Map both api_name and t12_name to property_id for robust matching
     const nameToId = {};
@@ -6081,6 +6106,9 @@ function loadDemoData() {
   ];
   allProperties = demoProps;
   DATA.properties = demoProps;
+  // Same cache-poisoning guard as loadDashboardData (DV-002): allProperties
+  // changed, so any filter cache built during the failed load is stale.
+  _filterCacheDirty = true;
 
   // Generate months
   const months = [];
