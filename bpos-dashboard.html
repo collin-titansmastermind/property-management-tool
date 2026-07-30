@@ -6081,8 +6081,16 @@ async function loadDashboardData() {
     console.error('Dashboard load error:', err);
     setApiStatus('error', 'Connection failed');
 
-    // Load demo data for development
-    loadDemoData();
+    if (/[?&]demo=1/.test(location.search)) {
+      // Demo data only when explicitly requested — never as a silent
+      // fallback that could pass for live numbers.
+      loadDemoData();
+    } else {
+      allProperties = [];
+      DATA.properties = [];
+      _filterCacheDirty = true;
+      renderCurrentView();
+    }
   }
 }
 
