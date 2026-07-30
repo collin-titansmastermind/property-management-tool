@@ -4913,8 +4913,11 @@ async function boot() {
       // we've already bootstrapped at least once on this machine.
       let alreadySeeded = false;
       try { alreadySeeded = localStorage.getItem('bpos_seeded') === '1'; } catch (_) {}
+      // Demo seeding is opt-in only (?demo=1). A transient empty read (RLS
+      // hiccup, fresh machine) must never write fake properties into the DB.
+      const demoRequested = /[?&]demo=1/.test(location.search);
 
-      if (alreadySeeded) {
+      if (alreadySeeded || !demoRequested) {
         // User has a clean, intentionally-empty portfolio. Show it as-is.
         properties = [];
         _idToUuid = {};
@@ -5106,8 +5109,13 @@ async function boot() {
     }, 1500);
 
   } catch (err) {
-    console.warn('[BPOS] DB offline, using demo data:', err.message);
+    console.warn('[BPOS] DB offline:', err.message);
     dbOnline = false;
+    if (!/[?&]demo=1/.test(location.search)) {
+      // Never render the built-in demo portfolio as if it were live data.
+      properties = [];
+      _idToUuid = {};
+    }
     if (overlay) overlay.classList.add('hidden');
     try { syncBadge('offline', '○ Offline — data won\'t save'); } catch (_) {}
     renderPage();
