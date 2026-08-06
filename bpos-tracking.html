@@ -1064,10 +1064,10 @@ function renderPage() {
     <div class="portfolio-header">
       <div class="ph-left">
         <h1>Portfolio Tracking</h1>
-        <p>${MONTH_LABEL} · ${properties.length} properties · ${stats.totalUnits} units · API connected</p>
+        <p>${MONTH_LABEL} · ${properties.length} properties · ${stats.totalUnits} units · ${_connLabel()}</p>
       </div>
       <div class="ph-right">
-        <div class="api-status"><div class="api-dot"></div>Looker Studio connected</div>
+        <div class="api-status"><div class="api-dot${_connOk() ? '' : ' off'}"></div>${_connLabel()}</div>
         <button class="btn-ghost" style="font-size:12px;" onclick="showToast('Refreshing all actuals from API…');setTimeout(()=>showToast('All actuals updated.'),1200)">⟳ Refresh all</button>
         <button class="btn-add-prop" onclick="openAddProp()">+ Add property</button>
       </div>
@@ -4752,6 +4752,12 @@ const SUPA_URL  = 'https://eynyikwfntrpgqkcslzv.supabase.co';
 const SUPA_KEY  = 'sb_publishable_8t_G6JYhd8-FkLd9vmjAZA_PdychiR9';
 
 let dbOnline = false;
+
+// The header used to state "API connected" unconditionally, so an offline
+// tracker contradicted its own sync badge. Both now read from dbOnline.
+function _connOk()    { return dbOnline === true; }
+function _connLabel() { return dbOnline ? 'API connected' : "Offline — data won't save"; }
+
 let _syncEl  = null;
 // Map numeric id → supabase UUID, rebuilt on every hydrate
 let _idToUuid = {};
