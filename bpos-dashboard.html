@@ -1208,6 +1208,11 @@ const MARKET_ORDER = MARKET_MAPPING.map(m => m.market);
 
 // ── STATE ──
 let allProperties = [];
+// True when THIS user's property scope is legitimately empty (locked out, or
+// an allow-list that matches nothing) as opposed to the backend failing.
+// Without it, an empty scope surfaces as "Connection failed", which sends
+// users chasing an outage that isn't happening.
+let scopeIsEmpty = false;
 let selectedProps  = []; // empty = "all"
 let selectedMonth  = '';      // "to" end of the range — also the single-month value for non-overview views
 let selectedMonthFrom = '';   // "from" end of the range — only used on Overview
@@ -5678,6 +5683,7 @@ async function loadDashboardData() {
           // supabase/functions/_shared/scope.ts); this keeps the UI honest
           // if a stale sessionStorage payload is still around.
           allProperties = [];
+          scopeIsEmpty = true;
           console.log('[BPOS] Property access: none — empty portfolio');
         } else if (userProps !== 'all' && typeof userProps === 'object' && userProps !== null) {
           // Build set of allowed property IDs
@@ -5711,6 +5717,7 @@ async function loadDashboardData() {
             return false;
           });
           console.log('[BPOS] Property access filtered:', allProperties.length, 'of', DATA.properties.length, 'properties visible');
+          if (!allProperties.length) scopeIsEmpty = true;
         }
       }
     } catch(e) {
@@ -6096,6 +6103,12 @@ async function loadDashboardData() {
       // Overview is now interactive; Occupancy / Unit Tracker / Period Comparison
       // will re-render once this finishes.
       setTimeout(loadRentRollSnapshotBackground, 100);
+    } else if (scopeIsEmpty) {
+      // Not an error: this account simply has no properties assigned. Render
+      // the empty portfolio honestly rather than reporting an outage.
+      setApiStatus('ok', 'No properties assigned to your account');
+      showToast('No properties are assigned to your account.');
+      renderCurrentView();
     } else {
       throw new Error('No properties returned — check edge function');
     }
