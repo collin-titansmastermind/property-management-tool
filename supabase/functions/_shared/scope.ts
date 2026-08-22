@@ -116,8 +116,16 @@ export async function resolveCallerScope(req: Request): Promise<Scope> {
 }
 
 /** Row-shape-agnostic property identity for filtering. */
-const ID_KEYS = ["property_id", "propertyId", "BuildiumPropertyId", "buildium_property_id"];
-const NAME_KEYS = ["property_name", "propertyName", "t12_name", "api_name", "name"];
+// bq-dashboard returns snake_case; bq-actuals returns PascalCase
+// (PropertyName / BuildiumPropertyId) and buildium_properties returns
+// id/name. Missing the PascalCase spellings meant a scoped caller silently
+// got ZERO tracker rows instead of their own properties.
+const ID_KEYS = [
+  "property_id", "propertyId", "BuildiumPropertyId", "buildium_property_id", "id",
+];
+const NAME_KEYS = [
+  "property_name", "propertyName", "PropertyName", "t12_name", "api_name", "name",
+];
 
 /**
  * Filter BigQuery rows to the caller's scope. Rows with NO property
