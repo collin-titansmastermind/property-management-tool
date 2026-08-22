@@ -4184,7 +4184,7 @@ async function bqFetch(payload) {
   const res = await fetch(SUPA_URL + '/functions/v1/bq-actuals', {
     method: 'POST',
     headers: {
-      'Authorization': 'Bearer ' + SUPA_KEY,
+      'Authorization': 'Bearer ' + (getAuthToken() || SUPA_KEY),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(payload),
@@ -4749,6 +4749,12 @@ renderPage = function() {
 const SUPA_URL  = 'https://eynyikwfntrpgqkcslzv.supabase.co';
 // Publishable API key (sb_publishable_...) — the client-safe key for this
 // project's new API-key model (legacy anon JWTs 401 on /rest/v1 via Kong).
+// The user's Supabase JWT, stored by index.html on login. bq-actuals and
+// bq-dashboard now scope rows per caller, and the publishable key is not an
+// identity (it resolves to mode 'none'), so data calls must send this.
+function getAuthToken() {
+  try { return sessionStorage.getItem('bpos_token') || ''; } catch(e) { return ''; }
+}
 const SUPA_KEY  = 'sb_publishable_8t_G6JYhd8-FkLd9vmjAZA_PdychiR9';
 
 let dbOnline = false;
@@ -5008,12 +5014,21 @@ async function boot() {
     // filter properties to only the allowed ones.
     try {
       const bposUser = JSON.parse(sessionStorage.getItem('bpos_user') || 'null');
-      if (bposUser && bposUser.properties) {
+      if (bposUser && bposUser.properties !== undefined && bposUser.properties !== null) {
         let userProps = bposUser.properties;
         if (typeof userProps === 'string') {
-          try { userProps = JSON.parse(userProps); } catch(e) { userProps = 'all'; }
+          const t = userProps.trim().toLowerCase();
+          if (t === 'all' || t === '"all"') userProps = 'all';
+          else if (t === 'none' || t === '"none"') userProps = 'none';
+          // Unparseable access = no access (was: fall back to 'all').
+          else { try { userProps = JSON.parse(userProps); } catch(e) { userProps = 'none'; } }
         }
-        if (userProps !== 'all' && typeof userProps === 'object' && userProps !== null) {
+        if (userProps === 'none' || (userProps && userProps.mode === 'none')) {
+          // Explicit lockout — empty portfolio. Server returns no rows too
+          // (supabase/functions/_shared/scope.ts).
+          properties = [];
+          console.log('[BPOS] Property access: none — empty portfolio');
+        } else if (userProps !== 'all' && typeof userProps === 'object' && userProps !== null) {
           const allowedNames = new Set();
 
           // Add individually assigned properties by name (case-insensitive)
@@ -5027,7 +5042,7 @@ async function boot() {
             try {
               const grpRes = await fetch(SUPA_URL + '/functions/v1/bq-dashboard', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + SUPA_KEY, 'apikey': SUPA_KEY },
+                headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + (getAuthToken() || SUPA_KEY), 'apikey': SUPA_KEY },
                 body: JSON.stringify({ type: 'property_groups' }),
               });
               if (grpRes.ok) {
@@ -5052,12 +5067,11 @@ async function boot() {
             }
           }
 
-          // Filter properties if we have any restrictions
-          if (allowedNames.size > 0) {
-            const before = properties.length;
-            properties = properties.filter(p => allowedNames.has(p.name.toLowerCase()));
-            console.log('[BPOS] Property access filtered:', properties.length, 'of', before, 'properties visible');
-          }
+          // Runs UNCONDITIONALLY: previously skipped when the allow-list was
+          // empty, so a user scoped to zero properties saw the whole portfolio.
+          const before = properties.length;
+          properties = properties.filter(p => allowedNames.has(p.name.toLowerCase()));
+          console.log('[BPOS] Property access filtered:', properties.length, 'of', before, 'properties visible');
         }
       }
     } catch(e) {

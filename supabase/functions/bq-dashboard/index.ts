@@ -33,6 +33,7 @@ import {
   runQuery,
   T,
 } from "../_shared/bigquery.ts";
+import { applyScope, resolveCallerScope, type Scope } from "../_shared/scope.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL") || "";
 const SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
@@ -691,6 +692,11 @@ Deno.serve(async (req) => {
 
     const getToken = tokenOnce();
 
+    // Per-user portfolio scoping (server-side). Resolved ONCE per request
+    // from the caller's JWT; `none` short-circuits before any BigQuery job
+    // so a locked-out user costs nothing and receives nothing.
+    const scope: Scope = await resolveCallerScope(req);
+
     // ── Batch: one token, queries in parallel, per-type error isolation ──
     if (Array.isArray(body.batch)) {
       // Cap the fan-out (EC-1): each entry is a concurrent BigQuery job on
@@ -721,8 +727,12 @@ Deno.serve(async (req) => {
         items.map(async (item) => {
           const t = String(item?.type || "");
           try {
+            if (scope.mode === "none" && t !== "test") {
+              results[t] = { rows: [] };
+              return;
+            }
             const rows = await resolveType(t, item, getToken);
-            results[t] = { rows };
+            results[t] = { rows: applyScope(rows, scope) };
           } catch (e) {
             results[t] = { error: (e as Error).message };
           }
@@ -733,7 +743,10 @@ Deno.serve(async (req) => {
 
     // ── Single type ──
     const type = String(body.type || "");
-    const rows = await resolveType(type, body, getToken);
+    if (scope.mode === "none" && type !== "test") {
+      return jsonResponse({ rows: [], count: 0 });
+    }
+    const rows = applyScope(await resolveType(type, body, getToken), scope);
     return jsonResponse({ rows, count: rows.length });
   } catch (e) {
     return jsonResponse({ error: (e as Error).message }, 400);

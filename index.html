@@ -383,11 +383,15 @@ async function callManageUsers(body) {
 // Fetch property groups from BigQuery via existing edge function
 async function fetchPropertyGroups() {
   try {
+    // Send the USER's JWT: bq-dashboard now scopes rows per caller, and the
+    // publishable key is not an identity (it resolves to mode 'none').
+    var tok = '';
+    try { tok = (await sb.auth.getSession()).data.session.access_token; } catch(e) { tok = ''; }
     var res = await fetch(SUPA_URL + '/functions/v1/bq-dashboard', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + SUPA_ANON,
+        'Authorization': 'Bearer ' + (tok || SUPA_ANON),
         'apikey': SUPA_ANON,
       },
       body: JSON.stringify({ type: 'property_groups' }),
@@ -1025,7 +1029,9 @@ function renderUserModal(user) {
     + '<button class="scope-tab'+(activeScope==='all'?' active':'')+'" onclick="switchScope(\'all\',this)">All Properties</button>'
     + '<button class="scope-tab'+(activeScope==='specific'||activeScope==='properties'?' active':'')+'" onclick="switchScope(\'specific\',this)">Specific Properties</button>'
     + '<button class="scope-tab'+(activeScope==='groups'||activeScope==='mixed'?' active':'')+'" onclick="switchScope(\'groups\',this)">Property Groups</button>'
+    + '<button class="scope-tab'+(activeScope==='none'?' active':'')+'" onclick="switchScope(\'none\',this)">No Properties</button>'
     + '</div>'
+    + '<div id="scope-none" style="display:'+(activeScope==='none'?'block':'none')+';"><div style="font-size:12px;color:var(--text3);padding:8px 0;">This user can sign in but will see an empty portfolio &mdash; no properties, no financials. Enforced on the server, not just hidden in the UI.</div></div>'
     + '<div id="scope-all" style="display:'+(activeScope==='all'?'block':'none')+';"><div style="font-size:12px;color:var(--text3);padding:8px 0;">This user will have access to data for all properties.</div></div>'
     + '<div id="scope-specific" style="display:'+(activeScope==='specific'||activeScope==='properties'?'block':'none')+';"><div class="prop-list" id="prop-list">'+propChecks+'</div></div>'
     + '<div id="scope-groups" style="display:'+(activeScope==='groups'||activeScope==='mixed'?'block':'none')+';"><div class="group-list" id="group-list">'+groupChecks+'</div>'
@@ -1039,18 +1045,34 @@ function renderUserModal(user) {
 }
 
 function parsePropertyAccess(props) {
-  if (!props || props === 'all' || props === '"all"') return { mode: 'all', groups: [], properties: [] };
+  var ALL  = { mode: 'all',  groups: [], properties: [] };
+  var NONE = { mode: 'none', groups: [], properties: [] };
+  // null/undefined = "field not set yet" — the new-user form default, which
+  // has always meant all. An EXPLICITLY empty list is a different thing and
+  // now means none: this function used to fall through to 'all' for it,
+  // which meant scoping a user to zero properties silently granted them the
+  // whole portfolio. Server-side enforcement lives in
+  // supabase/functions/_shared/scope.ts; this is the UI mirror of it.
+  if (props === null || props === undefined || props === '') return ALL;
+  if (props === 'all' || props === '"all"') return ALL;
+  if (props === 'none' || props === '"none"') return NONE;
   if (typeof props === 'string') {
-    try { props = JSON.parse(props); } catch(e) { return { mode: 'all', groups: [], properties: [] }; }
+    try { props = JSON.parse(props); } catch(e) { return NONE; }
   }
-  if (props === 'all') return { mode: 'all', groups: [], properties: [] };
-  if (Array.isArray(props)) return { mode: 'specific', groups: [], properties: props };
-  // Object format: {groups:[], properties:[]}
+  if (props === 'all') return ALL;
+  if (props === 'none' || props === null || props === undefined) return NONE;
+  if (Array.isArray(props)) {
+    return props.length ? { mode: 'specific', groups: [], properties: props } : NONE;
+  }
+  if (typeof props !== 'object') return NONE;
+  // Object format: {groups:[], properties:[]} (or {mode:'all'|'none'})
+  if (props.mode === 'all')  return ALL;
+  if (props.mode === 'none') return NONE;
   var hasGroups = props.groups && props.groups.length > 0;
   var hasProps  = props.properties && props.properties.length > 0;
   if (hasGroups) return { mode: 'mixed', groups: props.groups || [], properties: props.properties || [] };
   if (hasProps)  return { mode: 'specific', groups: [], properties: props.properties || [] };
-  return { mode: 'all', groups: [], properties: [] };
+  return NONE;
 }
 
 function getUniqueGroups() {
@@ -1070,6 +1092,8 @@ function switchScope(scope, btn) {
   document.getElementById('scope-all').style.display = scope==='all'?'block':'none';
   document.getElementById('scope-specific').style.display = scope==='specific'?'block':'none';
   document.getElementById('scope-groups').style.display = scope==='groups'?'block':'none';
+  var noneEl = document.getElementById('scope-none');
+  if (noneEl) noneEl.style.display = scope==='none'?'block':'none';
 }
 
 function filterProperties(query) {
@@ -1094,10 +1118,14 @@ function getActiveScope() {
   var active = document.querySelector('.scope-tab.active');
   if (!active) return 'all';
   var text = active.textContent.trim().toLowerCase();
+  // 'no properties' is matched FIRST: it contains none of 'all'/'specific'/
+  // 'group', and the old fallback returned 'all' for anything unrecognised --
+  // which would have turned a lockout into full access.
+  if (text.indexOf('no propert') >= 0) return 'none';
   if (text.indexOf('all') >= 0) return 'all';
   if (text.indexOf('specific') >= 0) return 'specific';
   if (text.indexOf('group') >= 0) return 'groups';
-  return 'all';
+  return 'none';
 }
 
 function renderRolePreview(role) {
@@ -1134,6 +1162,10 @@ async function doSaveUser() {
   var properties;
   if (scope === 'all') {
     properties = 'all';
+  } else if (scope === 'none') {
+    // Explicit lockout: the user can sign in but sees an empty portfolio.
+    // Enforced server-side in supabase/functions/_shared/scope.ts.
+    properties = 'none';
   } else if (scope === 'specific') {
     var boxes = document.querySelectorAll('#prop-list .prop-item input:checked');
     var selected = [];

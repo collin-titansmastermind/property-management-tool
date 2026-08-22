@@ -1340,7 +1340,7 @@ async function callEdgeFn(type, params = {}) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${SUPA_KEY}`,
+            'Authorization': `Bearer ${getAuthToken() || SUPA_KEY}`,
             'apikey': SUPA_KEY,
           },
           body: JSON.stringify({ type, months: liveMonths, ...params }),
@@ -1362,7 +1362,7 @@ async function callEdgeFn(type, params = {}) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': `Bearer ${SUPA_KEY}`,
+            'Authorization': `Bearer ${getAuthToken() || SUPA_KEY}`,
             'apikey': SUPA_KEY,
           },
           body: JSON.stringify({ type, ...params }),
@@ -1399,7 +1399,7 @@ async function callEdgeFn(type, params = {}) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'Authorization': `Bearer ${SUPA_KEY}`,
+      'Authorization': `Bearer ${getAuthToken() || SUPA_KEY}`,
       'apikey': SUPA_KEY,
     },
     body: JSON.stringify({ type, ...params }),
@@ -1445,7 +1445,7 @@ async function batchEdgeFn(types, { skipCache = false } = {}) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${SUPA_KEY}`,
+        'Authorization': `Bearer ${getAuthToken() || SUPA_KEY}`,
         'apikey': SUPA_KEY,
       },
       body: JSON.stringify({ batch: types.map(t => ({ type: t })) }),
@@ -4908,7 +4908,7 @@ async function utbOpenDrillIn(unit, cats) {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${SUPA_KEY}`,
+        'Authorization': `Bearer ${getAuthToken() || SUPA_KEY}`,
         'apikey': SUPA_KEY,
       },
       body: JSON.stringify({ type: 'capex_transactions_cash', unit_id: unit.unit_id }),
@@ -5663,12 +5663,23 @@ async function loadDashboardData() {
     // filter allProperties to only the allowed ones.
     try {
       const bposUser = JSON.parse(sessionStorage.getItem('bpos_user') || 'null');
-      if (bposUser && bposUser.properties) {
+      if (bposUser && bposUser.properties !== undefined && bposUser.properties !== null) {
         let userProps = bposUser.properties;
         if (typeof userProps === 'string') {
-          try { userProps = JSON.parse(userProps); } catch(e) { userProps = 'all'; }
+          const t = userProps.trim().toLowerCase();
+          if (t === 'all' || t === '"all"') userProps = 'all';
+          else if (t === 'none' || t === '"none"') userProps = 'none';
+          // Unparseable access = no access. This used to fall back to 'all',
+          // so the string 'none' (not valid JSON) granted the full portfolio.
+          else { try { userProps = JSON.parse(userProps); } catch(e) { userProps = 'none'; } }
         }
-        if (userProps !== 'all' && typeof userProps === 'object' && userProps !== null) {
+        if (userProps === 'none' || (userProps && userProps.mode === 'none')) {
+          // Explicit lockout. The server returns no rows either (see
+          // supabase/functions/_shared/scope.ts); this keeps the UI honest
+          // if a stale sessionStorage payload is still around.
+          allProperties = [];
+          console.log('[BPOS] Property access: none — empty portfolio');
+        } else if (userProps !== 'all' && typeof userProps === 'object' && userProps !== null) {
           // Build set of allowed property IDs
           const allowedIds = new Set();
           const allowedNames = new Set();
@@ -5688,17 +5699,18 @@ async function loadDashboardData() {
             });
           }
 
-          // Filter allProperties — keep if ID matches a group OR name matches individual
-          if (allowedIds.size > 0 || allowedNames.size > 0) {
-            allProperties = allProperties.filter(p => {
-              if (allowedIds.has(p.id)) return true;
-              if (allowedNames.has(p.name.toLowerCase())) return true;
-              if (allowedNames.has((p.apiName || '').toLowerCase())) return true;
-              if (allowedNames.has((p.t12Name || '').toLowerCase())) return true;
-              return false;
-            });
-            console.log('[BPOS] Property access filtered:', allProperties.length, 'of', DATA.properties.length, 'properties visible');
-          }
+          // Filter allProperties — keep if ID matches a group OR name matches
+          // individual. Runs UNCONDITIONALLY: it was previously skipped when
+          // both sets were empty, so a user scoped to zero properties saw the
+          // entire portfolio. An empty allow-list must mean an empty portfolio.
+          allProperties = allProperties.filter(p => {
+            if (allowedIds.has(p.id)) return true;
+            if (allowedNames.has(p.name.toLowerCase())) return true;
+            if (allowedNames.has((p.apiName || '').toLowerCase())) return true;
+            if (allowedNames.has((p.t12Name || '').toLowerCase())) return true;
+            return false;
+          });
+          console.log('[BPOS] Property access filtered:', allProperties.length, 'of', DATA.properties.length, 'properties visible');
         }
       }
     } catch(e) {
@@ -5793,10 +5805,21 @@ async function loadDashboardData() {
       let visibleGroups = DATA.propertyGroups;
       try {
         const bposUser = JSON.parse(sessionStorage.getItem('bpos_user') || 'null');
-        if (bposUser && bposUser.properties) {
+        if (bposUser && bposUser.properties !== undefined && bposUser.properties !== null) {
           let userProps = bposUser.properties;
-          if (typeof userProps === 'string') { try { userProps = JSON.parse(userProps); } catch(e) { userProps = 'all'; } }
-          if (userProps !== 'all' && typeof userProps === 'object' && userProps !== null) {
+          if (typeof userProps === 'string') {
+            const t = userProps.trim().toLowerCase();
+            if (t === 'all' || t === '"all"') userProps = 'all';
+            else if (t === 'none' || t === '"none"') userProps = 'none';
+            else { try { userProps = JSON.parse(userProps); } catch(e) { userProps = 'none'; } }
+          }
+          if (userProps === 'none' || (userProps && userProps.mode === 'none')) {
+            // Locked out: no groups, and hide the group filter entirely.
+            visibleGroups = [];
+            DATA.propertyGroups = [];
+            const gfgN = document.getElementById('groupFilterGroup');
+            if (gfgN) gfgN.style.display = 'none';
+          } else if (userProps !== 'all' && typeof userProps === 'object' && userProps !== null) {
             if (userProps.groups && userProps.groups.length) {
               // User has group access — only show their groups
               const allowedGroups = new Set(userProps.groups.map(g => g.toLowerCase()));
