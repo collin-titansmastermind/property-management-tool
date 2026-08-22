@@ -6527,8 +6527,27 @@ async function runHistoricRefresh() {
 
 
 // ── BOOT ──
+// Data is now scoped per caller server-side, so an unauthenticated visit
+// legitimately returns zero rows. Say so instead of rendering an empty
+// dashboard that looks broken (or, worse, looks like a real empty portfolio).
+function showSignedOutNotice() {
+  const el = document.createElement('div');
+  el.id = 'bpos-signedout';
+  el.setAttribute('role', 'status');
+  el.style.cssText = 'max-width:520px;margin:80px auto;padding:28px 32px;border:1px solid var(--line,#2a2f3a);'
+    + 'border-radius:12px;background:var(--card,#141821);color:var(--text1,#e8ecf4);'
+    + 'font:15px/1.55 system-ui,-apple-system,Segoe UI,sans-serif;text-align:center;';
+  el.innerHTML = '<div style="font-size:17px;font-weight:600;margin-bottom:8px;">Sign in to view the dashboard</div>'
+    + '<div style="opacity:.75;font-size:13px;">Portfolio data is scoped to your account, so it loads only after you sign in.</div>'
+    + '<div style="margin-top:18px;"><a href="index.html" style="display:inline-block;padding:9px 18px;border-radius:8px;'
+    + 'background:var(--accent,#3d7fff);color:#fff;text-decoration:none;font-size:13px;font-weight:600;">Go to sign in</a></div>';
+  const main = document.querySelector('main') || document.body;
+  main.prepend(el);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   maybeShowAdminControls();
+  if (!getAuthToken()) { showSignedOutNotice(); return; }
   loadDashboardData();
 });
 </script>
