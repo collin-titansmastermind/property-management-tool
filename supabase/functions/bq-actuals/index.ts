@@ -27,6 +27,7 @@ import {
   runQuery,
   T,
 } from "../_shared/bigquery.ts";
+import { applyScope, resolveCallerScope, type Scope } from "../_shared/scope.ts";
 
 const LATEST_RR_MONTH = `(SELECT MAX(snapshot_month) FROM ${T}.rent_roll\`)`;
 
@@ -191,6 +192,15 @@ Deno.serve(async (req) => {
     const body = await req.json().catch(() => ({}));
     const type = String(body?.type || "");
 
+    // Per-user portfolio scoping (server-side) — see _shared/scope.ts.
+    // Resolved before the BigQuery job so a locked-out caller costs nothing.
+    const scope: Scope = await resolveCallerScope(req);
+    if (scope.mode === "none") {
+      return new Response(JSON.stringify({ rows: [], count: 0 }), {
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
     let sql: string;
 
     if (type === "portfolio_summary") {
@@ -221,7 +231,7 @@ Deno.serve(async (req) => {
     }
 
     const token = await getAccessToken(getServiceAccount());
-    const rows = await runQuery(token, sql);
+    const rows = applyScope(await runQuery(token, sql), scope);
 
     return new Response(JSON.stringify({ rows, count: rows.length }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
