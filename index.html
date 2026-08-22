@@ -488,7 +488,11 @@ sb.auth.onAuthStateChange(function(event, session) {
   if (session && session.access_token) {
     try { sessionStorage.setItem('bpos_token', session.access_token); } catch(e){}
   } else if (event === 'SIGNED_OUT') {
+    // Clear the PROFILE too, not just the token. Leaving bpos_user behind
+    // means the next account to sign in gets the previous account's property
+    // scope applied in the module pages.
     try { sessionStorage.removeItem('bpos_token'); } catch(e){}
+    try { sessionStorage.removeItem('bpos_user'); } catch(e){}
   }
 });
 
@@ -497,12 +501,16 @@ async function loadUserProfile(userId) {
     var result = await callManageUsers({ action: 'me' });
     if (result.data) {
       currentUser = result.data;
+      try { sessionStorage.setItem('bpos_user', JSON.stringify(currentUser)); } catch(e){}
     }
   } catch(e) {
     // If the edge function fails, try direct table access
     try {
       var { data, error } = await sb.from('profiles').select('*').eq('id', userId).single();
-      if (!error && data && data.status !== 'disabled') currentUser = data;
+      if (!error && data && data.status !== 'disabled') {
+        currentUser = data;
+        try { sessionStorage.setItem('bpos_user', JSON.stringify(currentUser)); } catch(e){}
+      }
     } catch(e2) {
       console.warn('[BPOS] Could not load profile:', e2);
     }
@@ -568,6 +576,8 @@ async function doLogout() {
   document.getElementById('a-pw').value    = '';
   document.getElementById('auth-err').style.display = 'none';
   currentUser = null; currentModule = 'home'; USERS = [];
+  try { sessionStorage.removeItem('bpos_user'); } catch(e){}
+  try { sessionStorage.removeItem('bpos_token'); } catch(e){}
 }
 
 function showForgotPassword() {

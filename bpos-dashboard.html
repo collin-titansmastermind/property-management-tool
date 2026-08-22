@@ -1509,6 +1509,31 @@ async function batchEdgeFn(types, { skipCache = false } = {}) {
 
 // Get the current user's Supabase JWT (stored by index.html on login).
 // Needed for superadmin-authenticated actions like cache_type.
+// Read the cached profile, but ONLY if it belongs to the token we're holding.
+// bpos_user is written by index.html; a profile left over from a previous
+// session describes someone else's property access, and applying it silently
+// shows the wrong portfolio. On mismatch we discard it and rely on the server,
+// which scopes every row by the caller's JWT anyway.
+function bposScopeProfile() {
+  var u = null;
+  try { u = bposScopeProfile(); } catch(e) { return null; }
+  if (!u) return null;
+  try {
+    var t = sessionStorage.getItem('bpos_token') || '';
+    var parts = t.split('.');
+    if (parts.length === 3) {
+      var b = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      while (b.length % 4) b += '=';
+      var sub = JSON.parse(atob(b)).sub;
+      if (sub && u.id && sub !== u.id) {
+        console.warn('[BPOS] Ignoring stale bpos_user from a previous session');
+        return null;
+      }
+    }
+  } catch(e) { /* undecodable token — fall through and use the profile */ }
+  return u;
+}
+
 function getAuthToken() {
   try { return sessionStorage.getItem('bpos_token') || ''; } catch(e) { return ''; }
 }
@@ -5667,7 +5692,7 @@ async function loadDashboardData() {
     // If the parent app stored a user profile with restricted property access,
     // filter allProperties to only the allowed ones.
     try {
-      const bposUser = JSON.parse(sessionStorage.getItem('bpos_user') || 'null');
+      const bposUser = bposScopeProfile();
       if (bposUser && bposUser.properties !== undefined && bposUser.properties !== null) {
         let userProps = bposUser.properties;
         if (typeof userProps === 'string') {
@@ -5811,7 +5836,7 @@ async function loadDashboardData() {
     if (DATA.propertyGroups.length > 0) {
       let visibleGroups = DATA.propertyGroups;
       try {
-        const bposUser = JSON.parse(sessionStorage.getItem('bpos_user') || 'null');
+        const bposUser = bposScopeProfile();
         if (bposUser && bposUser.properties !== undefined && bposUser.properties !== null) {
           let userProps = bposUser.properties;
           if (typeof userProps === 'string') {
@@ -6325,7 +6350,7 @@ async function refreshDashboard() {
 // Show the admin button if current user is a superadmin.
 function maybeShowAdminControls() {
   try {
-    const bposUser = JSON.parse(sessionStorage.getItem('bpos_user') || 'null');
+    const bposUser = bposScopeProfile();
     if (bposUser && bposUser.role === 'superadmin') {
       const btn = document.getElementById('refreshHistoricBtn');
       if (btn) btn.style.display = 'flex';
